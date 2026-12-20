@@ -20,6 +20,7 @@ from .contracts import (
 )
 from .auth_routes import create_supabase_session, delete_supabase_session, get_supabase_session
 from .conversation_routes import router as conversation_router
+from .rag_routes import router as rag_router
 from .document_routes import router as document_router
 from .profile_routes import router as profile_router
 from packages.auth.factory import create_auth_gateway
@@ -44,6 +45,10 @@ from packages.domain.profile import ProfileService
 from packages.storage.object_storage import create_object_storage
 from packages.domain.quota import InMemoryQuotaRepository, QuotaService
 from packages.domain.llm import create_llm_gateway
+from packages.domain.context import DeterministicContextAssembler
+from packages.domain.rag import RAGChatService
+from packages.domain.retrieval import InMemoryHybridRetriever
+from packages.db.retrieval_repository import SupabaseRetrievalRepository
 from packages.domain.conversation import (
     ChatTurnService,
     InMemoryConversationRepository,
@@ -167,8 +172,30 @@ app.state.document_indexing_service = DocumentIndexingService(
     max_input_bytes=app.state.settings.document_max_size_bytes,
     max_output_chars=app.state.settings.document_max_extracted_text_chars,
 )
+app.state.retrieval_repository = (
+    SupabaseRetrievalRepository(app.state.settings)
+    if app.state.settings.persistence_backend.value == "supabase"
+    else InMemoryHybridRetriever(app.state.document_chunk_repository)
+)
+app.state.rag_chat_service = RAGChatService(
+    app.state.conversation_repository,
+    app.state.message_repository,
+    app.state.embedding_gateway,
+    app.state.retrieval_repository,
+    DeterministicContextAssembler(),
+    app.state.llm_gateway,
+    app.state.quota_service,
+    embedding_provider=app.state.settings.embedding_provider,
+    embedding_model=app.state.settings.embedding_model,
+    embedding_dimension=app.state.settings.embedding_dimension,
+    llm_provider=app.state.settings.llm_provider,
+    llm_model=app.state.settings.llm_model,
+    max_input_tokens=app.state.settings.llm_max_input_tokens,
+    max_output_tokens=app.state.settings.llm_max_output_tokens,
+)
 app.include_router(profile_router)
 app.include_router(conversation_router)
+app.include_router(rag_router)
 app.include_router(document_router)
 
 

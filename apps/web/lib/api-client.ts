@@ -34,13 +34,14 @@ function apiUrl(path: string): string {
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
   const response = await fetch(apiUrl(path), {
     ...init,
     credentials: "include",
     headers: {
       Accept: "application/json",
       "X-Request-ID": requestId(),
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...(init.body && !isFormData ? { "Content-Type": "application/json" } : {}),
       ...init.headers,
     },
   });
@@ -66,6 +67,10 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
 export const api = {
   get: <T>(path: string) => apiRequest<T>(path),
-  post: <T>(path: string) => apiRequest<T>(path, { method: "POST" }),
+  post: <T>(path: string, body?: unknown) =>
+    apiRequest<T>(path, {
+      method: "POST",
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
   delete: <T>(path: string) => apiRequest<T>(path, { method: "DELETE" }),
 };
