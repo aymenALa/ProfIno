@@ -10,7 +10,6 @@ from packages.auth.gateway import (
     AuthGateway,
     AuthGatewayError,
     AuthIdentity,
-    AuthExpiredToken,
     AuthInvalidToken,
     AuthProviderTimeout,
     AuthProviderUnavailable,
@@ -21,6 +20,11 @@ from packages.auth.gateway import (
 
 from .config import Settings
 from .contracts import AnonymousSessionResponse, ErrorResponse, SessionRevocationResponse
+from .request_identity import (
+    IdentityCredentialsMissing,
+    IdentityRefreshCookieMissing,
+    resolve_supabase_identity,
+)
 
 
 def _request_id(request: Request) -> str:
@@ -152,43 +156,25 @@ def create_supabase_session(request: Request) -> Response:
 
 def get_supabase_session(request: Request) -> Response:
     settings: Settings = request.app.state.settings
-    access_token = request.cookies.get(settings.supabase_access_cookie_name)
-    refresh_token = request.cookies.get(settings.supabase_refresh_cookie_name)
-    if not access_token and not refresh_token:
+    gateway = _supabase_gateway(request)
+    try:
+        resolved = resolve_supabase_identity(request, settings=settings, gateway=gateway)
+        identity = resolved.identity
+        refreshed = resolved.refreshed_session
+    except IdentityCredentialsMissing:
         return _safe_error(
             request,
             status_code=401,
             error_code="SUPABASE_ACCESS_COOKIE_MISSING",
             message="A Supabase access cookie is required.",
         )
-
-    gateway = _supabase_gateway(request)
-    refreshed: AuthSessionResult | None = None
-    identity: AuthIdentity
-    try:
-        if not access_token:
-            if not refresh_token:
-                raise AuthInvalidToken("missing")
-            refreshed = gateway.refresh_access_token(refresh_token)
-            identity = refreshed.identity
-        else:
-            try:
-                identity = gateway.get_current_user(access_token)
-            except AuthExpiredToken:
-                if not refresh_token:
-                    return _safe_error(
-                        request,
-                        status_code=401,
-                        error_code="SUPABASE_REFRESH_COOKIE_MISSING",
-                        message="A Supabase refresh cookie is required.",
-                    )
-                refreshed = gateway.refresh_access_token(refresh_token)
-                identity = refreshed.identity
-            except AuthInvalidToken:
-                if not refresh_token:
-                    raise
-                refreshed = gateway.refresh_access_token(refresh_token)
-                identity = refreshed.identity
+    except IdentityRefreshCookieMissing:
+        return _safe_error(
+            request,
+            status_code=401,
+            error_code="SUPABASE_REFRESH_COOKIE_MISSING",
+            message="A Supabase refresh cookie is required.",
+        )
     except AuthRefreshFailed:
         return _safe_error(
             request,
