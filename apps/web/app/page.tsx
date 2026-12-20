@@ -1,3 +1,5 @@
+import { SessionProvider } from "../components/session-provider";
+
 export default function HomePage() {
   return (
     <main className="min-h-screen overflow-hidden bg-ink text-slate-100">
@@ -17,6 +19,7 @@ export default function HomePage() {
             <p className="mt-6 max-w-xl text-lg leading-8 text-slate-300">
               A focused foundation for learning, research, and continuous understanding.
             </p>
+            <SessionProvider />
           </div>
         </section>
       </div>

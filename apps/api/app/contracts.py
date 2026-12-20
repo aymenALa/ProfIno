@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+from urllib.parse import urlsplit
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 
 UuidString = Annotated[
@@ -164,3 +165,38 @@ class AnonymousSessionResponse(ContractModel):
 class SessionRevocationResponse(ContractModel):
     status: Literal["revoked"]
     request_id: RequestId
+
+
+class ProfileResponse(ContractModel):
+    id: UserId
+    display_name: str | None = Field(default=None, max_length=120)
+    avatar_url: str | None = Field(default=None, max_length=2048)
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProfileUpdateRequest(ContractModel):
+    display_name: str | None = Field(default=None, max_length=120)
+    avatar_url: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("display_name")
+    @classmethod
+    def validate_display_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("display_name must contain non-whitespace characters")
+        return normalized
+
+    @field_validator("avatar_url")
+    @classmethod
+    def validate_avatar_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("avatar_url must be an absolute http or https URL")
+        if parsed.username or parsed.password:
+            raise ValueError("avatar_url must not contain credentials")
+        return value

@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     llm_provider: str = "disabled"
     llm_model: str = "not-configured"
     llm_enabled: bool = False
+    llm_request_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    llm_max_input_tokens: int = Field(default=8_000, gt=0, le=128_000)
+    llm_max_output_tokens: int = Field(default=1_000, gt=0, le=32_000)
     llm_provider_api_key: SecretStr | None = Field(
         default=None,
         validation_alias="LLM_PROVIDER_API_KEY",
@@ -128,6 +131,17 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Supabase authentication backend requires: " + ", ".join(missing)
                 )
+
+    @model_validator(mode="after")
+    def validate_llm_requirements(self) -> Settings:
+        if self.llm_enabled:
+            if not self.llm_provider or self.llm_provider == "disabled":
+                raise ValueError("LLM_PROVIDER must be configured when LLM_ENABLED=true")
+            if not self.llm_model:
+                raise ValueError("LLM_MODEL must be configured when LLM_ENABLED=true")
+            if self.llm_provider != "fake" and self.llm_provider_api_key is None:
+                raise ValueError("LLM_PROVIDER_API_KEY is required when a real LLM provider is enabled")
+        return self
 
 
 @lru_cache(maxsize=1)

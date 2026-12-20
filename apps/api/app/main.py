@@ -6,7 +6,9 @@ from datetime import timedelta
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 from .config import Settings, get_settings
 from .contracts import (
     AnonymousSessionResponse,
@@ -14,8 +16,11 @@ from .contracts import (
     HealthResponse,
     ReadyResponse,
     SessionRevocationResponse,
+    FieldError,
 )
 from .auth_routes import create_supabase_session, delete_supabase_session, get_supabase_session
+from .conversation_routes import router as conversation_router
+from .profile_routes import router as profile_router
 from packages.auth.factory import create_auth_gateway
 from packages.auth.gateway import AuthGateway
 from packages.domain.identity import (
@@ -24,6 +29,15 @@ from packages.domain.identity import (
     InMemoryIdentitySessionStore,
     RevokedSessionError,
     UnknownSessionError,
+)
+from packages.db.profile_repository import create_profile_repository
+from packages.domain.profile import ProfileService
+from packages.domain.quota import InMemoryQuotaRepository, QuotaService
+from packages.domain.llm import create_llm_gateway
+from packages.domain.conversation import (
+    ChatTurnService,
+    InMemoryConversationRepository,
+    InMemoryMessageRepository,
 )
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
@@ -52,13 +66,64 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
 
 app = FastAPI(title="ProfIno API", version="0.1.0")
-app.add_middleware(RequestIDMiddleware)
 app.state.settings = get_settings()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=app.state.settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type", "X-Request-ID"],
+)
+app.add_middleware(RequestIDMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Return field names only; validation payloads must not echo submitted values."""
+
+    fields = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", []) if part != "body")
+        fields.append(FieldError(field=location or "request", message="This request field is invalid."))
+    payload = ErrorResponse(
+        error_code="VALIDATION_ERROR",
+        message="The request is invalid.",
+        request_id=_request_id(request),
+        retryable=False,
+        field_errors=fields,
+    )
+    return JSONResponse(status_code=422, content=payload.model_dump(mode="json"))
+
+
 app.state.identity_session_service = IdentitySessionService(
     InMemoryIdentitySessionStore(),
     session_ttl=timedelta(seconds=app.state.settings.anonymous_session_ttl_seconds),
 )
 app.state.auth_gateway: AuthGateway = create_auth_gateway(app.state.settings)
+app.state.profile_repository = create_profile_repository(app.state.settings)
+app.state.profile_service = ProfileService(app.state.profile_repository)
+app.state.quota_repository = InMemoryQuotaRepository()
+app.state.quota_service = QuotaService(
+    app.state.quota_repository,
+    request_limit_per_minute=app.state.settings.request_quota_per_minute,
+    token_limit_per_day=app.state.settings.token_quota_per_day,
+)
+app.state.llm_gateway = create_llm_gateway(
+    app.state.settings,
+    quota_service=app.state.quota_service,
+)
+app.state.conversation_repository = InMemoryConversationRepository()
+app.state.message_repository = InMemoryMessageRepository()
+app.state.chat_turn_service = ChatTurnService(
+    app.state.conversation_repository,
+    app.state.message_repository,
+    app.state.llm_gateway,
+    app.state.quota_service,
+    provider=app.state.settings.llm_provider,
+    model=app.state.settings.llm_model,
+)
+app.include_router(profile_router)
+app.include_router(conversation_router)
 
 
 def get_app_settings(request: Request) -> Settings:

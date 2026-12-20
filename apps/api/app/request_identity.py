@@ -87,6 +87,7 @@ class IdentityProviderUnavailable(RequestIdentityError):
 class SupabaseIdentityResolution:
     identity: AuthIdentity
     refreshed_session: AuthSessionResult | None = None
+    access_token: str = ""
 
 
 def _request_id(request: Request) -> str:
@@ -108,13 +109,18 @@ def _supabase_identity(
     if not access_token:
         if not refresh_token:
             raise IdentityCredentialsMissing()
+        refreshed = gateway.refresh_access_token(refresh_token)
         return SupabaseIdentityResolution(
-            identity=(refreshed := gateway.refresh_access_token(refresh_token)).identity,
+            identity=refreshed.identity,
             refreshed_session=refreshed,
+            access_token=refreshed.session.access_token.get_secret_value(),
         )
 
     try:
-        return SupabaseIdentityResolution(identity=gateway.get_current_user(access_token))
+        return SupabaseIdentityResolution(
+            identity=gateway.get_current_user(access_token),
+            access_token=access_token,
+        )
     except AuthExpiredToken:
         if not refresh_token:
             raise IdentityRefreshCookieMissing() from None
@@ -123,7 +129,11 @@ def _supabase_identity(
             raise
 
     refreshed = gateway.refresh_access_token(refresh_token)
-    return SupabaseIdentityResolution(identity=refreshed.identity, refreshed_session=refreshed)
+    return SupabaseIdentityResolution(
+        identity=refreshed.identity,
+        refreshed_session=refreshed,
+        access_token=refreshed.session.access_token.get_secret_value(),
+    )
 
 
 def resolve_supabase_identity(
@@ -193,6 +203,8 @@ def resolve_request_identity(
 
     try:
         resolved = resolve_supabase_identity(request, settings=settings, gateway=gateway)
+        request.state._profino_supabase_access_token = resolved.access_token
+        request.state._profino_supabase_refreshed_session = resolved.refreshed_session
     except IdentityCredentialsMissing:
         raise
     except IdentityRefreshCookieMissing:
@@ -237,3 +249,10 @@ def get_request_identity(request: Request) -> RequestIdentityContext:
         )
     except RequestIdentityError as error:
         raise _http_error(request, error) from None
+
+
+def get_request_identity_access_token(request: Request) -> str | None:
+    """Return the current request's internal RLS token, never part of the context."""
+
+    value = getattr(request.state, "_profino_supabase_access_token", None)
+    return value if isinstance(value, str) and value else None
