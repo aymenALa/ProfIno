@@ -213,6 +213,18 @@ class DocumentResponse(ContractModel):
     request_id: RequestId
 
 
+class IndexingResponse(ContractModel):
+    document_id: DocumentId
+    status: Literal["ready"]
+    chunk_count: int = Field(ge=0)
+    embedded_count: int = Field(ge=0)
+    embedding_model: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    embedding_dimension: int = Field(gt=0)
+    started_at: datetime
+    completed_at: datetime
+    request_id: RequestId
+
+
 class ConversationMetadataResponse(ContractModel):
     id: UuidString
     title: str | None = Field(default=None, max_length=200)

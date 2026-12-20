@@ -288,6 +288,22 @@
         "request_id": { "$ref": "#/$defs/RequestId" }
       }
     },
+    "IndexingResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["document_id", "status", "chunk_count", "embedded_count", "embedding_model", "embedding_dimension", "started_at", "completed_at", "request_id"],
+      "properties": {
+        "document_id": { "$ref": "#/$defs/DocumentId" },
+        "status": { "const": "ready" },
+        "chunk_count": { "type": "integer", "minimum": 0 },
+        "embedded_count": { "type": "integer", "minimum": 0 },
+        "embedding_model": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "embedding_dimension": { "type": "integer", "exclusiveMinimum": 0 },
+        "started_at": { "type": "string", "format": "date-time" },
+        "completed_at": { "type": "string", "format": "date-time" },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
     "LLMMessageRole": {
       "type": "string",
       "enum": ["system", "user", "assistant", "tool"]

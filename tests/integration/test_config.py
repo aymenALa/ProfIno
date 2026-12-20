@@ -88,6 +88,13 @@ def test_quota_configuration_requires_positive_limits() -> None:
         Settings(_env_file=None, token_quota_per_day=0)
 
 
+def test_chunking_configuration_is_validated() -> None:
+    with pytest.raises(ValidationError, match="CHUNK_OVERLAP"):
+        Settings(_env_file=None, chunk_target_size=10, chunk_overlap=10)
+    with pytest.raises(ValidationError, match="CHUNK_TARGET_SIZE"):
+        Settings(_env_file=None, chunk_target_size=20, chunk_max_size=10)
+
+
 def test_llm_configuration_has_safe_deterministic_defaults() -> None:
     settings = Settings(_env_file=None)
 
@@ -115,6 +122,32 @@ def test_enabled_real_llm_requires_secret_key_without_echoing_it() -> None:
             llm_model="example-model",
         )
     assert secret not in str(error.value)
+
+
+def test_enabled_real_embedding_requires_secret_key_without_echoing_it() -> None:
+    secret = "embedding-provider-secret"
+    with pytest.raises(ValueError, match="EMBEDDING_PROVIDER_API_KEY") as error:
+        Settings(
+            _env_file=None,
+            embedding_enabled=True,
+            embedding_provider="example-provider",
+            embedding_model="example-model",
+        )
+    assert secret not in str(error.value)
+
+
+def test_embedding_configuration_has_safe_defaults() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.embedding_enabled is False
+    assert settings.embedding_provider == "disabled"
+    assert settings.embedding_dimension == 32
+    assert settings.embedding_max_batch_size == 32
+
+
+def test_embedding_dimension_is_locked_to_the_pgvector_schema() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, embedding_dimension=64)
 
 
 def test_llm_limits_are_validated() -> None:

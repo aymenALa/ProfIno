@@ -195,6 +195,38 @@ class SupabaseDocumentRepository(DocumentRepository):
         except Exception as error:
             raise _safe_provider_error(error) from None
 
+    def update_status(
+        self,
+        document_id: UUID,
+        *,
+        owner: DocumentOwner,
+        status: DocumentStatus,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        access_token: str | None = None,
+    ) -> DocumentRecord:
+        client = self._client(access_token)
+        try:
+            response = (
+                client.table("documents")
+                .update({"status": status.value, "error_code": error_code, "error_message": error_message})
+                .eq("id", str(document_id))
+                .eq("owner_id", str(owner.principal_id))
+                .select(_DOCUMENT_COLUMNS)
+                .single()
+                .execute()
+            )
+            row = _row(response)
+            if row is None:
+                from packages.domain.document import DocumentNotFound
+
+                raise DocumentNotFound()
+            return _record(row, owner)
+        except (DocumentProviderTimeout, DocumentProviderUnavailable):
+            raise
+        except Exception as error:
+            raise _safe_provider_error(error) from None
+
 
 def create_document_repository(settings: Any) -> DocumentRepository:
     backend = getattr(

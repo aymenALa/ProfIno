@@ -70,6 +70,7 @@ class Settings(BaseSettings):
         validation_alias="DOCUMENT_STORAGE_BACKEND",
     )
     document_max_size_bytes: int = Field(default=100 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
+    document_max_extracted_text_chars: int = Field(default=5_000_000, ge=1, le=20_000_000)
     document_allowed_mime_types: list[str] = Field(
         default_factory=lambda: [
             "application/pdf",
@@ -81,6 +82,12 @@ class Settings(BaseSettings):
     document_allowed_extensions: list[str] = Field(
         default_factory=lambda: [".pdf", ".txt", ".md", ".markdown", ".docx"]
     )
+
+    chunk_target_size: int = Field(default=1_200, gt=0)
+    chunk_overlap: int = Field(default=200, ge=0)
+    chunk_max_chunks: int = Field(default=10_000, gt=0)
+    chunk_max_size: int = Field(default=4_000, gt=0)
+    chunk_min_size: int = Field(default=1, gt=0)
 
     storage_bucket: str = "profino-local"
     storage_max_file_size_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
@@ -94,6 +101,19 @@ class Settings(BaseSettings):
     llm_provider_api_key: SecretStr | None = Field(
         default=None,
         validation_alias="LLM_PROVIDER_API_KEY",
+    )
+
+    embedding_provider: str = "disabled"
+    embedding_model: str = "not-configured"
+    embedding_enabled: bool = False
+    # Locked to the pgvector dimension in the document_chunks migration.
+    embedding_dimension: Literal[32] = 32
+    embedding_max_input_chars: int = Field(default=100_000, gt=0)
+    embedding_max_batch_size: int = Field(default=32, gt=0)
+    embedding_request_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    embedding_provider_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias="EMBEDDING_PROVIDER_API_KEY",
     )
 
     anonymous_session_ttl_seconds: int = Field(default=86_400, ge=60)
@@ -111,6 +131,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_environment_requirements(self) -> Settings:
+        self._validate_chunking_requirements()
         if self.environment is not Environment.PRODUCTION:
             if self.api_host is None:
                 self.api_host = "127.0.0.1"
@@ -152,6 +173,14 @@ class Settings(BaseSettings):
         self._validate_document_backend_requirements()
 
         return self
+
+    def _validate_chunking_requirements(self) -> None:
+        if self.chunk_overlap >= self.chunk_target_size:
+            raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_TARGET_SIZE")
+        if self.chunk_target_size > self.chunk_max_size:
+            raise ValueError("CHUNK_TARGET_SIZE must not exceed CHUNK_MAX_SIZE")
+        if self.chunk_min_size > self.chunk_target_size:
+            raise ValueError("CHUNK_MIN_SIZE must not exceed CHUNK_TARGET_SIZE")
 
     def _validate_auth_backend_requirements(self) -> None:
         if self.auth_backend is AuthBackend.SUPABASE:
@@ -202,6 +231,19 @@ class Settings(BaseSettings):
                 raise ValueError("LLM_MODEL must be configured when LLM_ENABLED=true")
             if self.llm_provider != "fake" and self.llm_provider_api_key is None:
                 raise ValueError("LLM_PROVIDER_API_KEY is required when a real LLM provider is enabled")
+        return self
+
+    @model_validator(mode="after")
+    def validate_embedding_requirements(self) -> Settings:
+        if self.embedding_enabled:
+            if not self.embedding_provider or self.embedding_provider == "disabled":
+                raise ValueError("EMBEDDING_PROVIDER must be configured when EMBEDDING_ENABLED=true")
+            if not self.embedding_model:
+                raise ValueError("EMBEDDING_MODEL must be configured when EMBEDDING_ENABLED=true")
+            if self.embedding_provider != "fake" and self.embedding_provider_api_key is None:
+                raise ValueError(
+                    "EMBEDDING_PROVIDER_API_KEY is required when a real embedding provider is enabled"
+                )
         return self
 
 

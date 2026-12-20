@@ -15,8 +15,9 @@ from packages.domain.document import (
     DocumentService,
     DocumentValidationError,
 )
+from packages.domain.indexing import DocumentIndexingService, IndexingError, IndexingRequest
 
-from .contracts import DocumentResponse, ErrorResponse
+from .contracts import DocumentResponse, ErrorResponse, IndexingResponse
 from .request_identity import (
     RequestIdentityContext,
     get_request_identity,
@@ -37,6 +38,10 @@ def _owner(identity: RequestIdentityContext) -> DocumentOwner:
 
 def _service(request: Request) -> DocumentService:
     return request.app.state.document_service
+
+
+def _indexing_service(request: Request) -> DocumentIndexingService:
+    return request.app.state.document_indexing_service
 
 
 def _error(request: Request, error: DocumentError) -> JSONResponse:
@@ -128,3 +133,37 @@ def delete_document(
         return _response(document, request)
     except DocumentError as error:
         return _error(request, error)
+
+
+@router.post("/{document_id}/index", response_model=IndexingResponse)
+def index_document(
+    document_id: UUID,
+    request: Request,
+    identity: RequestIdentityContext = Depends(get_request_identity),
+    service: DocumentIndexingService = Depends(_indexing_service),
+) -> IndexingResponse | JSONResponse:
+    try:
+        result = service.index(
+            IndexingRequest(document_id=document_id, request_id=request.state.request_id),
+            owner=_owner(identity),
+            access_token=get_request_identity_access_token(request),
+        )
+        return IndexingResponse(
+            document_id=str(result.document_id),
+            status="ready",
+            chunk_count=result.chunk_count,
+            embedded_count=result.embedded_count,
+            embedding_model=result.embedding_model,
+            embedding_dimension=result.embedding_dimension,
+            started_at=result.started_at,
+            completed_at=result.completed_at,
+            request_id=request.state.request_id,
+        )
+    except IndexingError as error:
+        payload = ErrorResponse(
+            error_code=error.error_code,
+            message=error.message,
+            request_id=request.state.request_id,
+            retryable=error.retryable,
+        )
+        return JSONResponse(status_code=error.status_code, content=payload.model_dump(mode="json"))

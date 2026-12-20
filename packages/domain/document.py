@@ -119,8 +119,27 @@ class DocumentRepository(Protocol):
         access_token: str | None = None,
     ) -> DocumentRecord: ...
 
+    def update_status(
+        self,
+        document_id: UUID,
+        *,
+        owner: DocumentOwner,
+        status: DocumentStatus,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        access_token: str | None = None,
+    ) -> DocumentRecord: ...
+
 
 class ObjectStorage(Protocol):
+    def get(
+        self,
+        path: str,
+        *,
+        owner: DocumentOwner,
+        access_token: str | None = None,
+    ) -> bytes: ...
+
     def put(
         self,
         path: str,
@@ -169,6 +188,31 @@ class InMemoryDocumentRepository:
             raise DocumentNotFound()
         return document
 
+    def update_status(
+        self,
+        document_id: UUID,
+        *,
+        owner: DocumentOwner,
+        status: DocumentStatus,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        access_token: str | None = None,
+    ) -> DocumentRecord:
+        key = (owner.key(), document_id)
+        document = self._documents.get(key)
+        if document is None:
+            raise DocumentNotFound()
+        updated = document.model_copy(
+            update={
+                "status": status,
+                "error_code": error_code,
+                "error_message": error_message,
+                "updated_at": datetime.now().astimezone(),
+            }
+        )
+        self._documents[key] = updated
+        return updated
+
 
 class InMemoryObjectStorage:
     def __init__(self) -> None:
@@ -184,6 +228,18 @@ class InMemoryObjectStorage:
         access_token: str | None = None,
     ) -> None:
         self._objects[(owner.key(), path)] = (content_type, bytes(content))
+
+    def get(
+        self,
+        path: str,
+        *,
+        owner: DocumentOwner,
+        access_token: str | None = None,
+    ) -> bytes:
+        stored = self._objects.get((owner.key(), path))
+        if stored is None:
+            raise DocumentProviderUnavailable()
+        return bytes(stored[1])
 
     def delete(
         self,

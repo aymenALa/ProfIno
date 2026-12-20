@@ -34,7 +34,12 @@ from packages.domain.identity import (
 from packages.db.profile_repository import create_profile_repository
 from packages.db.conversation_repository import create_conversation_repositories
 from packages.db.document_repository import create_document_repository
+from packages.db.document_chunk_repository import create_document_chunk_repository
 from packages.domain.document import DocumentService
+from packages.domain.chunking import DocumentChunkingService
+from packages.domain.embedding import create_embedding_gateway
+from packages.domain.indexing import DocumentIndexingService
+from packages.extraction.parsers import create_document_extraction_service
 from packages.domain.profile import ProfileService
 from packages.storage.object_storage import create_object_storage
 from packages.domain.quota import InMemoryQuotaRepository, QuotaService
@@ -129,6 +134,7 @@ app.state.chat_turn_service = ChatTurnService(
     model=app.state.settings.llm_model,
 )
 app.state.document_repository = create_document_repository(app.state.settings)
+app.state.document_chunk_repository = create_document_chunk_repository(app.state.settings)
 app.state.object_storage = create_object_storage(app.state.settings)
 app.state.document_service = DocumentService(
     app.state.document_repository,
@@ -136,6 +142,30 @@ app.state.document_service = DocumentService(
     max_size_bytes=app.state.settings.document_max_size_bytes,
     allowed_extensions=app.state.settings.document_allowed_extensions,
     allowed_mime_types=app.state.settings.document_allowed_mime_types,
+)
+app.state.document_extraction_service = create_document_extraction_service()
+app.state.document_chunking_service = DocumentChunkingService(
+    chunk_size=app.state.settings.chunk_target_size,
+    overlap=app.state.settings.chunk_overlap,
+    max_chunks=app.state.settings.chunk_max_chunks,
+    max_chunk_size=app.state.settings.chunk_max_size,
+    min_chunk_size=app.state.settings.chunk_min_size,
+)
+app.state.embedding_gateway = create_embedding_gateway(app.state.settings)
+app.state.document_indexing_service = DocumentIndexingService(
+    app.state.document_repository,
+    app.state.object_storage,
+    app.state.document_extraction_service,
+    app.state.document_chunking_service,
+    app.state.embedding_gateway,
+    app.state.document_chunk_repository,
+    embedding_provider=app.state.settings.embedding_provider,
+    embedding_model=app.state.settings.embedding_model,
+    embedding_dimension=app.state.settings.embedding_dimension,
+    embedding_max_input_chars=app.state.settings.embedding_max_input_chars,
+    embedding_max_batch_size=app.state.settings.embedding_max_batch_size,
+    max_input_bytes=app.state.settings.document_max_size_bytes,
+    max_output_chars=app.state.settings.document_max_extracted_text_chars,
 )
 app.include_router(profile_router)
 app.include_router(conversation_router)

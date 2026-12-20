@@ -43,4 +43,7 @@ supabase/functions/.env
 *.sqlite
 *.sqlite3
 storage/
+!packages/storage/
+!packages/storage/*.py
+packages/storage/.gitkeep
 tmp/
