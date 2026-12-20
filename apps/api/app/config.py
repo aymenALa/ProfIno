@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
-from typing import Final
+from typing import Final, Literal
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     request_quota_per_minute: int = Field(default=30, ge=1)
     token_quota_per_day: int = Field(default=100_000, ge=1)
 
+    session_cookie_name: str = "profino_session"
+    session_cookie_same_site: Literal["lax", "strict", "none"] = "lax"
+    session_cookie_secure: bool | None = None
+
     logging_level: str = "INFO"
 
     @model_validator(mode="after")
@@ -71,6 +75,8 @@ class Settings(BaseSettings):
                 self.api_host = "127.0.0.1"
             if self.supabase_url is None:
                 self.supabase_url = LOCAL_DEFAULT_SUPABASE_URL
+            if self.session_cookie_secure is None:
+                self.session_cookie_secure = False
             return self
 
         missing: list[str] = []
@@ -90,6 +96,9 @@ class Settings(BaseSettings):
             missing.append("CORS_ORIGINS (must not contain localhost in production)")
         if self.llm_enabled and self.llm_provider_api_key is None:
             missing.append("LLM_PROVIDER_API_KEY when LLM_ENABLED=true")
+        if self.session_cookie_secure is False:
+            missing.append("SESSION_COOKIE_SECURE=true in production")
+        self.session_cookie_secure = True
 
         if missing:
             raise ValueError("Production configuration requires valid values for: " + ", ".join(missing))

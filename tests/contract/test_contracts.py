@@ -175,5 +175,7 @@ def test_canonical_schema_contains_all_contract_categories() -> None:
         "AuthorizationContext",
         "HealthResponse",
         "ReadyResponse",
+        "AnonymousSessionResponse",
+        "SessionRevocationResponse",
     ):
         assert name in definitions

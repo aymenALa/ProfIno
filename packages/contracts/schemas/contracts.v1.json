@@ -228,6 +228,28 @@
           "additionalProperties": { "enum": ["ok", "not_configured"] }
         }
       }
+    },
+    "AnonymousSessionResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal_type", "status", "created_at", "expires_at", "request_id"],
+      "properties": {
+        "principal_type": { "const": "anonymous" },
+        "status": { "enum": ["active", "expired", "revoked"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "revoked_at": { "type": ["string", "null"], "format": "date-time" },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "SessionRevocationResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "request_id"],
+      "properties": {
+        "status": { "const": "revoked" },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
     }
   }
 }

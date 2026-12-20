@@ -148,3 +148,17 @@ class ReadyResponse(ContractModel):
     service: Literal["profino-api"]
     request_id: RequestId
     checks: dict[str, Literal["ok", "not_configured"]]
+
+
+class AnonymousSessionResponse(ContractModel):
+    principal_type: Literal["anonymous"]
+    status: Literal["active", "expired", "revoked"]
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None = None
+    request_id: RequestId
+
+
+class SessionRevocationResponse(ContractModel):
+    status: Literal["revoked"]
+    request_id: RequestId

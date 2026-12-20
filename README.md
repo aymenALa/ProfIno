@@ -64,7 +64,7 @@ uv sync --directory apps/api
 Start the FastAPI shell from the repository root:
 
 ```powershell
-uv run --directory apps/api uvicorn app.main:app --reload --port 8000
+uv run --directory apps/api uvicorn --app-dir ../.. apps.api.app.main:app --reload --port 8000
 ```
 
 Check the shell endpoints:

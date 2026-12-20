@@ -2,10 +2,26 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
-from .contracts import HealthResponse, ReadyResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
+from .config import Settings, get_settings
+from .contracts import (
+    AnonymousSessionResponse,
+    ErrorResponse,
+    HealthResponse,
+    ReadyResponse,
+    SessionRevocationResponse,
+)
+from packages.domain.identity import (
+    ExpiredSessionError,
+    IdentitySessionService,
+    InMemoryIdentitySessionStore,
+    RevokedSessionError,
+    UnknownSessionError,
+)
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
@@ -34,6 +50,71 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
 app = FastAPI(title="ProfIno API", version="0.1.0")
 app.add_middleware(RequestIDMiddleware)
+app.state.settings = get_settings()
+app.state.identity_session_service = IdentitySessionService(
+    InMemoryIdentitySessionStore(),
+    session_ttl=timedelta(seconds=app.state.settings.anonymous_session_ttl_seconds),
+)
+
+
+def get_app_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def get_identity_session_service(request: Request) -> IdentitySessionService:
+    return request.app.state.identity_session_service
+
+
+def _session_response(metadata, request: Request) -> AnonymousSessionResponse:
+    return AnonymousSessionResponse(
+        principal_type="anonymous",
+        status=metadata.status,
+        created_at=metadata.created_at,
+        expires_at=metadata.expires_at,
+        revoked_at=metadata.revoked_at,
+        request_id=_request_id(request),
+    )
+
+
+def _error_response(
+    request: Request,
+    *,
+    status_code: int,
+    error_code: str,
+    message: str,
+    retryable: bool = False,
+) -> JSONResponse:
+    payload = ErrorResponse(
+        error_code=error_code,
+        message=message,
+        request_id=_request_id(request),
+        retryable=retryable,
+    )
+    return JSONResponse(status_code=status_code, content=payload.model_dump(mode="json"))
+
+
+def _set_session_cookie(response: Response, request: Request, session_id: str) -> None:
+    settings: Settings = request.app.state.settings
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=session_id,
+        max_age=settings.anonymous_session_ttl_seconds,
+        httponly=True,
+        samesite=settings.session_cookie_same_site,
+        secure=settings.session_cookie_secure,
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response, request: Request) -> None:
+    settings: Settings = request.app.state.settings
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        httponly=True,
+        samesite=settings.session_cookie_same_site,
+        secure=settings.session_cookie_secure,
+        path="/",
+    )
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -49,3 +130,112 @@ async def ready(request: Request) -> ReadyResponse:
         request_id=_request_id(request),
         checks={"application": "ok", "external_dependencies": "not_configured"},
     )
+
+
+@app.post(
+    "/api/v1/sessions/anonymous",
+    response_model=AnonymousSessionResponse,
+    status_code=201,
+)
+async def create_anonymous_session(
+    request: Request,
+    service: IdentitySessionService = Depends(get_identity_session_service),
+) -> Response:
+    metadata = service.create_anonymous_session()
+    response = JSONResponse(
+        status_code=201,
+        content=_session_response(metadata, request).model_dump(mode="json"),
+    )
+    _set_session_cookie(response, request, metadata.scope.session_id)
+    return response
+
+
+@app.get("/api/v1/sessions/current", response_model=AnonymousSessionResponse)
+async def get_current_anonymous_session(
+    request: Request,
+    service: IdentitySessionService = Depends(get_identity_session_service),
+) -> Response:
+    settings: Settings = request.app.state.settings
+    session_id = request.cookies.get(settings.session_cookie_name)
+    if not session_id:
+        return _error_response(
+            request,
+            status_code=401,
+            error_code="ANONYMOUS_SESSION_MISSING",
+            message="An anonymous session cookie is required.",
+        )
+    try:
+        metadata = service.resolve_active_session(session_id)
+    except UnknownSessionError:
+        return _error_response(
+            request,
+            status_code=401,
+            error_code="ANONYMOUS_SESSION_UNKNOWN",
+            message="The anonymous session is not recognized.",
+        )
+    except ExpiredSessionError:
+        return _error_response(
+            request,
+            status_code=401,
+            error_code="ANONYMOUS_SESSION_EXPIRED",
+            message="The anonymous session has expired.",
+        )
+    except RevokedSessionError:
+        return _error_response(
+            request,
+            status_code=401,
+            error_code="ANONYMOUS_SESSION_REVOKED",
+            message="The anonymous session has been revoked.",
+        )
+    except Exception:
+        return _error_response(
+            request,
+            status_code=500,
+            error_code="SESSION_INTERNAL_ERROR",
+            message="The session could not be resolved.",
+            retryable=True,
+        )
+    return _session_response(metadata, request)
+
+
+@app.delete("/api/v1/sessions/current", response_model=SessionRevocationResponse)
+async def delete_current_anonymous_session(
+    request: Request,
+    service: IdentitySessionService = Depends(get_identity_session_service),
+) -> Response:
+    settings: Settings = request.app.state.settings
+    session_id = request.cookies.get(settings.session_cookie_name)
+    if not session_id:
+        response = JSONResponse(
+            status_code=200,
+            content=SessionRevocationResponse(
+                status="revoked", request_id=_request_id(request)
+            ).model_dump(mode="json"),
+        )
+        _clear_session_cookie(response, request)
+        return response
+    try:
+        service.revoke_session(session_id)
+    except UnknownSessionError:
+        return _error_response(
+            request,
+            status_code=401,
+            error_code="ANONYMOUS_SESSION_UNKNOWN",
+            message="The anonymous session is not recognized.",
+        )
+    except Exception:
+        return _error_response(
+            request,
+            status_code=500,
+            error_code="SESSION_INTERNAL_ERROR",
+            message="The session could not be revoked.",
+            retryable=True,
+        )
+    response = JSONResponse(
+        status_code=200,
+        content=SessionRevocationResponse(
+            status="revoked", request_id=_request_id(request)
+        ).model_dump(mode="json"),
+    )
+    _clear_session_cookie(response, request)
+    return response
