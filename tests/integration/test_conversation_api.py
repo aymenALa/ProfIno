@@ -104,6 +104,73 @@ def test_chat_turn_rejects_cross_session_conversation(chat_app: TestClient) -> N
     assert response.json()["detail"]["error_code"] == "CONVERSATION_OWNERSHIP_DENIED"
 
 
+def test_conversation_history_returns_ordered_safe_messages(chat_app: TestClient) -> None:
+    _session(chat_app)
+    created = chat_app.post(
+        "/api/v1/conversations/turns",
+        json={"message": "history request"},
+        headers={"x-request-id": "history-create"},
+    )
+    conversation_id = created.json()["conversation_id"]
+
+    response = chat_app.get(
+        f"/api/v1/conversations/{conversation_id}",
+        headers={"x-request-id": "history-read"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["request_id"] == "history-read"
+    assert payload["conversation"]["id"] == conversation_id
+    assert [message["role"] for message in payload["messages"]] == ["user", "assistant"]
+    assert "owner" not in response.text
+    assert "access_token" not in response.text
+    assert "profino_session" not in response.text
+
+
+def test_conversation_history_rejects_unknown_conversation(chat_app: TestClient) -> None:
+    _session(chat_app)
+    response = chat_app.get("/api/v1/conversations/00000000-0000-0000-0000-000000000019")
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["error_code"] == "CONVERSATION_NOT_FOUND"
+
+
+def test_delete_conversation_removes_owned_history_and_propagates_request_id(chat_app: TestClient) -> None:
+    _session(chat_app)
+    created = chat_app.post("/api/v1/conversations/turns", json={"message": "delete me"})
+    conversation_id = created.json()["conversation_id"]
+
+    deleted = chat_app.delete(
+        f"/api/v1/conversations/{conversation_id}",
+        headers={"x-request-id": "delete-1"},
+    )
+
+    assert deleted.status_code == 200
+    assert deleted.json() == {
+        "status": "deleted",
+        "conversation_id": conversation_id,
+        "request_id": "delete-1",
+    }
+    assert deleted.headers["x-request-id"] == "delete-1"
+    assert chat_app.get(f"/api/v1/conversations/{conversation_id}").status_code == 404
+
+
+def test_delete_conversation_rejects_missing_and_cross_session_ownership(chat_app: TestClient) -> None:
+    _session(chat_app)
+    missing = chat_app.delete("/api/v1/conversations/00000000-0000-0000-0000-000000000019")
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["error_code"] == "CONVERSATION_NOT_FOUND"
+
+    created = chat_app.post("/api/v1/conversations/turns", json={"message": "owner A"}).json()
+    chat_app.cookies.clear()
+    _session(chat_app)
+    cross_user = chat_app.delete(f"/api/v1/conversations/{created['conversation_id']}")
+    assert cross_user.status_code == 403
+    assert cross_user.json()["detail"]["error_code"] == "CONVERSATION_OWNERSHIP_DENIED"
+    assert "profino_session" not in cross_user.text
+
+
 @pytest.mark.parametrize(
     ("failure", "status", "code"),
     [("timeout", 504, "LLM_PROVIDER_TIMEOUT"), ("unavailable", 503, "LLM_PROVIDER_UNAVAILABLE"), ("malformed_response", 502, "LLM_RESPONSE_MALFORMED")],

@@ -200,3 +200,48 @@ class ProfileUpdateRequest(ContractModel):
         if parsed.username or parsed.password:
             raise ValueError("avatar_url must not contain credentials")
         return value
+
+
+class DocumentResponse(ContractModel):
+    id: DocumentId
+    original_filename: Annotated[str, StringConstraints(min_length=1, max_length=255)]
+    content_type: Annotated[str, StringConstraints(min_length=1, max_length=255)]
+    size_bytes: int = Field(ge=0, le=100 * 1024 * 1024)
+    checksum_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F]{64}$")]
+    status: Literal["uploaded", "processing", "ready", "failed", "deleted"]
+    created_at: datetime
+    request_id: RequestId
+
+
+class ConversationMetadataResponse(ContractModel):
+    id: UuidString
+    title: str | None = Field(default=None, max_length=200)
+    status: Literal["active", "archived"]
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime | None = None
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+
+class ConversationMessageResponse(ContractModel):
+    id: UuidString
+    conversation_id: UuidString
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str = Field(min_length=1, max_length=32_000)
+    status: Literal["pending", "completed", "failed"]
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    created_at: datetime
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+
+class ConversationHistoryResponse(ContractModel):
+    conversation: ConversationMetadataResponse
+    messages: list[ConversationMessageResponse]
+    request_id: RequestId
+
+
+class ConversationDeletionResponse(ContractModel):
+    status: Literal["deleted"]
+    conversation_id: UuidString
+    request_id: RequestId

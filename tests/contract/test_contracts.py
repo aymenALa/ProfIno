@@ -200,5 +200,9 @@ def test_canonical_schema_contains_all_contract_categories() -> None:
         "ChatTurnRequest",
         "SafeGenerationMetadata",
         "ChatTurnResponse",
+        "ConversationMetadataResponse",
+        "ConversationMessageResponse",
+        "ConversationDeletionResponse",
+        "ConversationHistoryResponse",
     ):
         assert name in definitions

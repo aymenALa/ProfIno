@@ -20,6 +20,7 @@ from .contracts import (
 )
 from .auth_routes import create_supabase_session, delete_supabase_session, get_supabase_session
 from .conversation_routes import router as conversation_router
+from .document_routes import router as document_router
 from .profile_routes import router as profile_router
 from packages.auth.factory import create_auth_gateway
 from packages.auth.gateway import AuthGateway
@@ -31,7 +32,11 @@ from packages.domain.identity import (
     UnknownSessionError,
 )
 from packages.db.profile_repository import create_profile_repository
+from packages.db.conversation_repository import create_conversation_repositories
+from packages.db.document_repository import create_document_repository
+from packages.domain.document import DocumentService
 from packages.domain.profile import ProfileService
+from packages.storage.object_storage import create_object_storage
 from packages.domain.quota import InMemoryQuotaRepository, QuotaService
 from packages.domain.llm import create_llm_gateway
 from packages.domain.conversation import (
@@ -112,8 +117,9 @@ app.state.llm_gateway = create_llm_gateway(
     app.state.settings,
     quota_service=app.state.quota_service,
 )
-app.state.conversation_repository = InMemoryConversationRepository()
-app.state.message_repository = InMemoryMessageRepository()
+app.state.conversation_repository, app.state.message_repository = create_conversation_repositories(
+    app.state.settings
+)
 app.state.chat_turn_service = ChatTurnService(
     app.state.conversation_repository,
     app.state.message_repository,
@@ -122,8 +128,18 @@ app.state.chat_turn_service = ChatTurnService(
     provider=app.state.settings.llm_provider,
     model=app.state.settings.llm_model,
 )
+app.state.document_repository = create_document_repository(app.state.settings)
+app.state.object_storage = create_object_storage(app.state.settings)
+app.state.document_service = DocumentService(
+    app.state.document_repository,
+    app.state.object_storage,
+    max_size_bytes=app.state.settings.document_max_size_bytes,
+    allowed_extensions=app.state.settings.document_allowed_extensions,
+    allowed_mime_types=app.state.settings.document_allowed_mime_types,
+)
 app.include_router(profile_router)
 app.include_router(conversation_router)
+app.include_router(document_router)
 
 
 def get_app_settings(request: Request) -> Settings:

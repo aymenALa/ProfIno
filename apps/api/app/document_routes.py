@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi.responses import JSONResponse
+
+from packages.domain.document import (
+    DocumentCleanupFailed,
+    DocumentError,
+    DocumentNotFound,
+    DocumentOwner,
+    DocumentProviderTimeout,
+    DocumentProviderUnavailable,
+    DocumentService,
+    DocumentValidationError,
+)
+
+from .contracts import DocumentResponse, ErrorResponse
+from .request_identity import (
+    RequestIdentityContext,
+    get_request_identity,
+    get_request_identity_access_token,
+)
+
+
+router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
+
+
+def _owner(identity: RequestIdentityContext) -> DocumentOwner:
+    return DocumentOwner(
+        principal_type=identity.principal_type,
+        principal_id=identity.principal_id,
+        session_id=identity.session_id,
+    )
+
+
+def _service(request: Request) -> DocumentService:
+    return request.app.state.document_service
+
+
+def _error(request: Request, error: DocumentError) -> JSONResponse:
+    payload = ErrorResponse(
+        error_code=error.error_code,
+        message=error.message,
+        request_id=request.state.request_id,
+        retryable=error.retryable,
+    )
+    return JSONResponse(status_code=error.status_code, content=payload.model_dump(mode="json"))
+
+
+def _response(document, request: Request) -> DocumentResponse:
+    return DocumentResponse(
+        id=str(document.id),
+        original_filename=document.original_filename,
+        content_type=document.content_type,
+        size_bytes=document.size_bytes,
+        checksum_sha256=document.checksum_sha256,
+        status=document.status.value,
+        created_at=document.created_at,
+        request_id=request.state.request_id,
+    )
+
+
+@router.post("", response_model=DocumentResponse, status_code=201)
+def upload_document(
+    request: Request,
+    file: UploadFile = File(...),
+    identity: RequestIdentityContext = Depends(get_request_identity),
+    service: DocumentService = Depends(_service),
+) -> DocumentResponse | JSONResponse:
+    settings = request.app.state.settings
+    content = bytearray()
+    try:
+        while len(content) <= settings.document_max_size_bytes:
+            chunk = file.file.read(min(1024 * 1024, settings.document_max_size_bytes + 1 - len(content)))
+            if not chunk:
+                break
+            content.extend(chunk)
+            if len(content) > settings.document_max_size_bytes:
+                break
+        document = service.upload(
+            owner=_owner(identity),
+            filename=file.filename or "",
+            content_type=file.content_type or "",
+            content=bytes(content),
+            request_id=request.state.request_id,
+            access_token=get_request_identity_access_token(request),
+        )
+        return _response(document, request)
+    except DocumentError as error:
+        return _error(request, error)
+    finally:
+        file.file.close()
+
+
+@router.get("/{document_id}", response_model=DocumentResponse)
+def get_document(
+    document_id: UUID,
+    request: Request,
+    identity: RequestIdentityContext = Depends(get_request_identity),
+    service: DocumentService = Depends(_service),
+) -> DocumentResponse | JSONResponse:
+    try:
+        document = service.get(
+            document_id,
+            owner=_owner(identity),
+            access_token=get_request_identity_access_token(request),
+        )
+        return _response(document, request)
+    except DocumentError as error:
+        return _error(request, error)
+
+
+@router.delete("/{document_id}", response_model=DocumentResponse)
+def delete_document(
+    document_id: UUID,
+    request: Request,
+    identity: RequestIdentityContext = Depends(get_request_identity),
+    service: DocumentService = Depends(_service),
+) -> DocumentResponse | JSONResponse:
+    try:
+        document = service.delete(
+            document_id,
+            owner=_owner(identity),
+            access_token=get_request_identity_access_token(request),
+        )
+        return _response(document, request)
+    except DocumentError as error:
+        return _error(request, error)

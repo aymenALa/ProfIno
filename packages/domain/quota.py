@@ -56,9 +56,11 @@ class QuotaPrincipal(BaseModel):
 
     def quota_key(self) -> str:
         if self.principal_type == "anonymous":
-            if self.session_id is None:
-                raise QuotaConfigurationInvalid("Anonymous quota identity requires a session ID.")
-            return f"anonymous-session:{self.session_id}"
+            if self.session_id is not None:
+                return f"anonymous-session:{self.session_id}"
+            # Supabase Anonymous Auth has a stable Auth UUID but no local
+            # profino_session cookie. Keep that identity isolated for quotas.
+            return f"anonymous-user:{self.principal_id}"
         if self.principal_type in {"authenticated", "service", "operator", "administrator"}:
             return f"{self.principal_type}:{self.principal_id}"
         raise QuotaConfigurationInvalid("Unsupported quota principal type.")

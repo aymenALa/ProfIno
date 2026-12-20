@@ -36,11 +36,14 @@ class ConversationStatus(StrEnum):
 
 
 class ConversationMessageRole(StrEnum):
+    SYSTEM = "system"
     USER = "user"
     ASSISTANT = "assistant"
+    TOOL = "tool"
 
 
 class MessageStatus(StrEnum):
+    PENDING = "pending"
     COMPLETED = "completed"
     FAILED = "failed"
 
@@ -74,9 +77,12 @@ class ConversationRecord(BaseModel):
 
     id: UUID
     owner: ConversationOwner
+    title: str | None = Field(default=None, max_length=200)
     status: ConversationStatus = ConversationStatus.ACTIVE
     created_at: datetime
     updated_at: datetime
+    expires_at: datetime | None = None
+    metadata: dict[str, object] = Field(default_factory=dict)
 
 
 class MessageRecord(BaseModel):
@@ -88,8 +94,11 @@ class MessageRecord(BaseModel):
     role: ConversationMessageRole
     content: str = Field(min_length=1, max_length=32_000)
     status: MessageStatus
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
     usage: LLMUsage | None = None
     created_at: datetime
+    metadata: dict[str, object] = Field(default_factory=dict)
 
 
 class ChatTurnRequest(BaseModel):
@@ -127,11 +136,54 @@ class ChatTurnResponse(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
 
 
+class ConversationHistoryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation: ConversationRecord
+    messages: list[MessageRecord]
+    request_id: str = Field(min_length=1, max_length=128)
+
+
+class ConversationDeletionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: str = Field(pattern="^deleted$")
+    conversation_id: UUID
+    request_id: str = Field(min_length=1, max_length=128)
+
+
 class ConversationError(Exception):
     status_code = 500
     error_code = "CONVERSATION_ERROR"
     message = "The conversation could not be processed."
     retryable = False
+
+
+class PersistenceProviderUnavailable(ConversationError):
+    status_code = 503
+    error_code = "PERSISTENCE_BACKEND_UNAVAILABLE"
+    message = "The persistence backend is unavailable."
+    retryable = True
+
+
+class PersistenceProviderTimeout(ConversationError):
+    status_code = 504
+    error_code = "PERSISTENCE_BACKEND_TIMEOUT"
+    message = "The persistence backend timed out."
+    retryable = True
+
+
+class MessagePersistenceFailed(ConversationError):
+    status_code = 503
+    error_code = "MESSAGE_PERSISTENCE_FAILED"
+    message = "The message could not be persisted."
+    retryable = True
+
+
+class InvalidPersistenceConfiguration(ConversationError):
+    status_code = 500
+    error_code = "PERSISTENCE_CONFIGURATION_INVALID"
+    message = "The persistence configuration is invalid."
 
 
 class ConversationNotFound(ConversationError):
@@ -167,15 +219,51 @@ class ChatGenerationFailed(ConversationError):
 
 
 class ConversationRepository(Protocol):
-    def create(self, owner: ConversationOwner) -> ConversationRecord: ...
+    def create(
+        self,
+        owner: ConversationOwner,
+        *,
+        title: str | None = None,
+        expires_at: datetime | None = None,
+        metadata: dict[str, object] | None = None,
+        access_token: str | None = None,
+    ) -> ConversationRecord: ...
 
-    def get(self, conversation_id: UUID) -> ConversationRecord | None: ...
+    def get(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        access_token: str | None = None,
+    ) -> ConversationRecord | None: ...
+
+    def delete(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        access_token: str | None = None,
+    ) -> None: ...
 
 
 class MessageRepository(Protocol):
-    def create(self, message: MessageRecord) -> MessageRecord: ...
+    def create(self, message: MessageRecord, *, access_token: str | None = None) -> MessageRecord: ...
 
-    def list_for_conversation(self, conversation_id: UUID) -> list[MessageRecord]: ...
+    def list_for_conversation(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        access_token: str | None = None,
+    ) -> list[MessageRecord]: ...
+
+    def delete_for_conversation(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        access_token: str | None = None,
+    ) -> None: ...
 
 
 class InMemoryConversationRepository:
@@ -184,14 +272,50 @@ class InMemoryConversationRepository:
     def __init__(self) -> None:
         self._conversations: dict[UUID, ConversationRecord] = {}
 
-    def create(self, owner: ConversationOwner) -> ConversationRecord:
+    def create(
+        self,
+        owner: ConversationOwner,
+        *,
+        title: str | None = None,
+        expires_at: datetime | None = None,
+        metadata: dict[str, object] | None = None,
+        access_token: str | None = None,
+    ) -> ConversationRecord:
         now = datetime.now(UTC)
-        record = ConversationRecord(id=uuid4(), owner=owner, created_at=now, updated_at=now)
+        record = ConversationRecord(
+            id=uuid4(),
+            owner=owner,
+            title=title,
+            created_at=now,
+            updated_at=now,
+            expires_at=expires_at,
+            metadata=metadata or {},
+        )
         self._conversations[record.id] = record
         return record
 
-    def get(self, conversation_id: UUID) -> ConversationRecord | None:
+    def get(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        access_token: str | None = None,
+    ) -> ConversationRecord | None:
         return self._conversations.get(conversation_id)
+
+    def delete(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        access_token: str | None = None,
+    ) -> None:
+        record = self._conversations.get(conversation_id)
+        if record is None:
+            raise ConversationNotFound()
+        if not record.owner.matches(owner):
+            raise ConversationOwnershipDenied()
+        del self._conversations[conversation_id]
 
 
 class InMemoryMessageRepository:
@@ -200,12 +324,27 @@ class InMemoryMessageRepository:
     def __init__(self) -> None:
         self._messages: dict[UUID, list[MessageRecord]] = {}
 
-    def create(self, message: MessageRecord) -> MessageRecord:
+    def create(self, message: MessageRecord, *, access_token: str | None = None) -> MessageRecord:
         self._messages.setdefault(message.conversation_id, []).append(message)
         return message
 
-    def list_for_conversation(self, conversation_id: UUID) -> list[MessageRecord]:
+    def list_for_conversation(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        access_token: str | None = None,
+    ) -> list[MessageRecord]:
         return list(self._messages.get(conversation_id, []))
+
+    def delete_for_conversation(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        access_token: str | None = None,
+    ) -> None:
+        self._messages.pop(conversation_id, None)
 
 
 class ChatTurnService:
@@ -234,6 +373,7 @@ class ChatTurnService:
         owner: ConversationOwner,
         request: ChatTurnRequest,
         request_id: str,
+        access_token: str | None = None,
     ) -> ChatTurnResponse:
         if not request.message.strip():
             raise InvalidChatMessage()
@@ -243,7 +383,7 @@ class ChatTurnService:
         except (RequestQuotaExceeded, TokenQuotaExceeded, QuotaError) as error:
             raise ChatQuotaExceeded() from error
 
-        conversation = self._load_or_create(request.conversation_id, owner)
+        conversation = self._load_or_create(request.conversation_id, owner, access_token=access_token)
         llm_request = LLMCompletionRequest(
             model=LLMModelIdentifier(provider=self._provider, model=self._model),
             messages=[LLMMessage(role=LLMMessageRole.USER, content=request.message)],
@@ -290,7 +430,9 @@ class ChatTurnService:
                 content=request.message,
                 status=MessageStatus.COMPLETED,
                 created_at=now,
-            )
+                input_tokens=generated.usage.prompt_tokens,
+            ),
+            access_token=access_token,
         )
         assistant_message = self._messages.create(
             MessageRecord(
@@ -300,9 +442,12 @@ class ChatTurnService:
                 role=ConversationMessageRole.ASSISTANT,
                 content=generated.content,
                 status=MessageStatus.COMPLETED,
+                input_tokens=generated.usage.prompt_tokens,
+                output_tokens=generated.usage.completion_tokens,
                 usage=generated.usage,
                 created_at=now,
-            )
+            ),
+            access_token=access_token,
         )
         return ChatTurnResponse(
             conversation_id=conversation.id,
@@ -318,10 +463,71 @@ class ChatTurnService:
             request_id=request_id,
         )
 
-    def _load_or_create(self, conversation_id: UUID | None, owner: ConversationOwner) -> ConversationRecord:
+    def history(
+        self,
+        *,
+        owner: ConversationOwner,
+        conversation_id: UUID,
+        request_id: str,
+        access_token: str | None = None,
+    ) -> ConversationHistoryResponse:
+        conversation = self._conversations.get(
+            conversation_id,
+            owner=owner,
+            access_token=access_token,
+        )
+        if conversation is None:
+            raise ConversationNotFound()
+        if not conversation.owner.matches(owner):
+            raise ConversationOwnershipDenied()
+        return ConversationHistoryResponse(
+            conversation=conversation,
+            messages=self._messages.list_for_conversation(
+                conversation_id,
+                owner=owner,
+                access_token=access_token,
+            ),
+            request_id=request_id,
+        )
+
+    def delete(
+        self,
+        *,
+        owner: ConversationOwner,
+        conversation_id: UUID,
+        request_id: str,
+        access_token: str | None = None,
+    ) -> ConversationDeletionResponse:
+        self._conversations.delete(
+            conversation_id,
+            owner=owner,
+            access_token=access_token,
+        )
+        self._messages.delete_for_conversation(
+            conversation_id,
+            owner=owner,
+            access_token=access_token,
+        )
+        return ConversationDeletionResponse(
+            status="deleted",
+            conversation_id=conversation_id,
+            request_id=request_id,
+        )
+
+    def _load_or_create(
+        self,
+        conversation_id: UUID | None,
+        owner: ConversationOwner,
+        *,
+        access_token: str | None = None,
+    ) -> ConversationRecord:
         if conversation_id is None:
-            return self._conversations.create(owner)
-        conversation = self._conversations.get(conversation_id)
+            return self._conversations.create(owner, access_token=access_token)
+        conversation = self._conversations.get(
+            conversation_id,
+            owner=owner,
+            access_token=access_token,
+        )
         if conversation is None:
             raise ConversationNotFound()
         if not conversation.owner.matches(owner):

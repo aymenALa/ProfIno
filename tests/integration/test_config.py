@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from apps.api.app.config import AuthBackend, Environment, Settings
+from apps.api.app.config import AuthBackend, Environment, PersistenceBackend, Settings
 
 
 def test_local_configuration_uses_safe_defaults() -> None:
@@ -50,6 +50,35 @@ def test_supabase_backend_requires_publishable_key_without_exposing_secrets() ->
 def test_invalid_auth_backend_fails_clearly() -> None:
     with pytest.raises(ValidationError, match="Input should be 'memory' or 'supabase'"):
         Settings(_env_file=None, auth_backend="unknown")
+
+
+def test_supabase_persistence_requires_supabase_auth_and_public_key() -> None:
+    with pytest.raises(ValueError, match="PERSISTENCE_BACKEND|Supabase persistence backend requires"):
+        Settings(_env_file=None, persistence_backend=PersistenceBackend.SUPABASE)
+
+    settings = Settings(
+        _env_file=None,
+        auth_backend=AuthBackend.SUPABASE,
+        persistence_backend=PersistenceBackend.SUPABASE,
+        supabase_url="https://example.supabase.co",
+        supabase_publishable_key="publishable-placeholder",
+    )
+    assert settings.persistence_backend is PersistenceBackend.SUPABASE
+
+
+def test_document_backends_require_supabase_configuration_without_fallback() -> None:
+    with pytest.raises(ValueError, match="Supabase document backends require"):
+        Settings(_env_file=None, document_storage_backend=PersistenceBackend.SUPABASE)
+
+    settings = Settings(
+        _env_file=None,
+        auth_backend=AuthBackend.SUPABASE,
+        document_persistence_backend=PersistenceBackend.SUPABASE,
+        document_storage_backend=PersistenceBackend.SUPABASE,
+        supabase_url="https://example.supabase.co",
+        supabase_publishable_key="publishable-placeholder",
+    )
+    assert settings.document_storage_backend is PersistenceBackend.SUPABASE
 
 
 def test_quota_configuration_requires_positive_limits() -> None:

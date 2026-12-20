@@ -19,6 +19,11 @@ class AuthBackend(StrEnum):
     SUPABASE = "supabase"
 
 
+class PersistenceBackend(StrEnum):
+    MEMORY = "memory"
+    SUPABASE = "supabase"
+
+
 LOCAL_DEFAULT_CORS_ORIGINS: Final[tuple[str, ...]] = ("http://localhost:3000",)
 LOCAL_DEFAULT_SUPABASE_URL: Final[str] = "http://127.0.0.1:54321"
 
@@ -52,6 +57,30 @@ class Settings(BaseSettings):
     )
     supabase_auth_timeout_seconds: float = Field(default=10.0, gt=0)
     auth_backend: AuthBackend = Field(default=AuthBackend.MEMORY, validation_alias="AUTH_BACKEND")
+    persistence_backend: PersistenceBackend = Field(
+        default=PersistenceBackend.MEMORY,
+        validation_alias="PERSISTENCE_BACKEND",
+    )
+    document_persistence_backend: PersistenceBackend = Field(
+        default=PersistenceBackend.MEMORY,
+        validation_alias="DOCUMENT_PERSISTENCE_BACKEND",
+    )
+    document_storage_backend: PersistenceBackend = Field(
+        default=PersistenceBackend.MEMORY,
+        validation_alias="DOCUMENT_STORAGE_BACKEND",
+    )
+    document_max_size_bytes: int = Field(default=100 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
+    document_allowed_mime_types: list[str] = Field(
+        default_factory=lambda: [
+            "application/pdf",
+            "text/plain",
+            "text/markdown",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ]
+    )
+    document_allowed_extensions: list[str] = Field(
+        default_factory=lambda: [".pdf", ".txt", ".md", ".markdown", ".docx"]
+    )
 
     storage_bucket: str = "profino-local"
     storage_max_file_size_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
@@ -90,6 +119,8 @@ class Settings(BaseSettings):
             if self.session_cookie_secure is None:
                 self.session_cookie_secure = False
             self._validate_auth_backend_requirements()
+            self._validate_persistence_backend_requirements()
+            self._validate_document_backend_requirements()
             return self
 
         missing: list[str] = []
@@ -117,6 +148,8 @@ class Settings(BaseSettings):
             raise ValueError("Production configuration requires valid values for: " + ", ".join(missing))
 
         self._validate_auth_backend_requirements()
+        self._validate_persistence_backend_requirements()
+        self._validate_document_backend_requirements()
 
         return self
 
@@ -130,6 +163,34 @@ class Settings(BaseSettings):
             if missing:
                 raise ValueError(
                     "Supabase authentication backend requires: " + ", ".join(missing)
+                )
+
+    def _validate_persistence_backend_requirements(self) -> None:
+        if self.persistence_backend is PersistenceBackend.SUPABASE:
+            missing: list[str] = []
+            if not self.supabase_url:
+                missing.append("SUPABASE_URL")
+            if self.supabase_publishable_key is None:
+                missing.append("SUPABASE_ANON_KEY")
+            if self.auth_backend is not AuthBackend.SUPABASE:
+                missing.append("AUTH_BACKEND=supabase")
+            if missing:
+                raise ValueError(
+                    "Supabase persistence backend requires: " + ", ".join(missing)
+                )
+
+    def _validate_document_backend_requirements(self) -> None:
+        if self.document_persistence_backend is PersistenceBackend.SUPABASE or self.document_storage_backend is PersistenceBackend.SUPABASE:
+            missing: list[str] = []
+            if not self.supabase_url:
+                missing.append("SUPABASE_URL")
+            if self.supabase_publishable_key is None:
+                missing.append("SUPABASE_ANON_KEY")
+            if self.auth_backend is not AuthBackend.SUPABASE:
+                missing.append("AUTH_BACKEND=supabase")
+            if missing:
+                raise ValueError(
+                    "Supabase document backends require: " + ", ".join(missing)
                 )
 
     @model_validator(mode="after")

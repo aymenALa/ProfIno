@@ -273,6 +273,21 @@
         "avatar_url": { "type": ["string", "null"], "maxLength": 2048, "format": "uri" }
       }
     },
+    "DocumentResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "original_filename", "content_type", "size_bytes", "checksum_sha256", "status", "created_at", "request_id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "original_filename": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "content_type": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "size_bytes": { "type": "integer", "minimum": 0, "maximum": 104857600 },
+        "checksum_sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "status": { "enum": ["uploaded", "processing", "ready", "failed", "deleted"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
     "LLMMessageRole": {
       "type": "string",
       "enum": ["system", "user", "assistant", "tool"]
@@ -403,6 +418,56 @@
         "assistant_message_id": { "$ref": "#/$defs/Uuid" },
         "assistant_content": { "type": "string", "minLength": 1, "maxLength": 32000 },
         "generation": { "$ref": "#/$defs/SafeGenerationMetadata" },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "ConversationMetadataResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "created_at", "updated_at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "title": { "type": ["string", "null"], "maxLength": 200 },
+        "status": { "$ref": "#/$defs/ConversationStatus" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": ["string", "null"], "format": "date-time" },
+        "metadata": { "type": "object" }
+      }
+    },
+    "ConversationMessageResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "conversation_id", "role", "content", "status", "created_at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "conversation_id": { "$ref": "#/$defs/Uuid" },
+        "role": { "$ref": "#/$defs/ConversationMessageRole" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 32000 },
+        "status": { "enum": ["pending", "completed", "failed"] },
+        "input_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "output_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "metadata": { "type": "object" }
+      }
+    },
+    "ConversationHistoryResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversation", "messages", "request_id"],
+      "properties": {
+        "conversation": { "$ref": "#/$defs/ConversationMetadataResponse" },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/ConversationMessageResponse" } },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "ConversationDeletionResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "conversation_id", "request_id"],
+      "properties": {
+        "status": { "const": "deleted" },
+        "conversation_id": { "$ref": "#/$defs/Uuid" },
         "request_id": { "$ref": "#/$defs/RequestId" }
       }
     },

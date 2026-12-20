@@ -142,3 +142,12 @@ def test_quota_identity_rejects_ip_and_secret_fields() -> None:
     ).model_dump_json()
     assert "token" not in serialized
     assert "cookie" not in serialized
+
+
+def test_supabase_anonymous_quota_identity_uses_auth_user_when_no_local_session() -> None:
+    caller = QuotaPrincipal(
+        principal_type="anonymous",
+        principal_id=UUID("00000000-0000-0000-0000-000000000001"),
+    )
+
+    assert caller.quota_key() == "anonymous-user:00000000-0000-0000-0000-000000000001"
