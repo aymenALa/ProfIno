@@ -1,0 +1,46 @@
+# JavaScript / Next.js
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+pnpm-debug.log*
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Graphify local development output
+graphify-out/
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.crt
+
+# Local tooling and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Supabase local CLI state; keep configuration and migrations tracked
+supabase/.temp/
+supabase/.branches/
+supabase/functions/.env
+
+# Local data and generated artifacts
+*.sqlite
+*.sqlite3
+storage/
+tmp/

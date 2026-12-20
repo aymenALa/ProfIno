@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+
+UuidString = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    ),
+]
+UserId = UuidString
+PrincipalId = UuidString
+AnonymousSessionId = UuidString
+WorkspaceId = UuidString
+ConversationId = UuidString
+DocumentId = UuidString
+MessageId = UuidString
+TraceId = UuidString
+RequestId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
+ProviderRequestId = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+
+
+class ContractModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class AnonymousPrincipal(ContractModel):
+    principal_type: Literal["anonymous"]
+    principal_id: UuidString
+    session_id: UuidString
+
+
+class AuthenticatedPrincipal(ContractModel):
+    principal_type: Literal["authenticated"]
+    principal_id: UuidString
+    user_id: UuidString
+
+
+class ServicePrincipal(ContractModel):
+    principal_type: Literal["service"]
+    principal_id: UuidString
+    service_name: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+
+
+class AdministratorPrincipal(ContractModel):
+    principal_type: Literal["administrator"]
+    principal_id: UuidString
+    operator_id: UuidString
+    role: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+
+Principal = Annotated[
+    AnonymousPrincipal | AuthenticatedPrincipal | ServicePrincipal | AdministratorPrincipal,
+    Field(discriminator="principal_type"),
+]
+
+
+class AnonymousSessionScope(ContractModel):
+    scope_type: Literal["anonymous_session"]
+    principal_id: UuidString
+    session_id: UuidString
+
+
+class PersonalUserScope(ContractModel):
+    scope_type: Literal["personal_user"]
+    user_id: UuidString
+
+
+class WorkspaceScope(ContractModel):
+    scope_type: Literal["workspace"]
+    workspace_id: UuidString
+    user_id: UuidString | None = None
+
+
+class SharedResourceScope(ContractModel):
+    scope_type: Literal["shared_resource"]
+    workspace_id: UuidString
+    resource_id: UuidString
+    owner_id: UuidString | None = None
+
+
+class ServiceOperatorScope(ContractModel):
+    scope_type: Literal["service_operator"]
+    principal_id: UuidString
+
+
+ResourceScope = Annotated[
+    AnonymousSessionScope
+    | PersonalUserScope
+    | WorkspaceScope
+    | SharedResourceScope
+    | ServiceOperatorScope,
+    Field(discriminator="scope_type"),
+]
+
+
+class AuthorizationContext(ContractModel):
+    principal: Principal
+    principal_id: UuidString | None = None
+    session_id: UuidString | None = None
+    user_id: UuidString | None = None
+    workspace_id: UuidString | None = None
+    role: str | None = None
+    request_id: RequestId
+    action: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+
+
+class FieldError(ContractModel):
+    field: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    message: Annotated[str, StringConstraints(min_length=1, max_length=512)]
+
+
+class ErrorResponse(ContractModel):
+    error_code: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_.-]{2,63}$")]
+    message: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    request_id: RequestId
+    retryable: bool
+    field_errors: list[FieldError] = Field(default_factory=list)
+    documentation_url: str | None = None
+    timestamp: datetime | None = None
+
+
+class Pagination(ContractModel):
+    next_cursor: str | None = None
+    has_more: bool | None = None
+
+
+class ResponseMetadata(ContractModel):
+    request_id: RequestId
+    api_version: Annotated[str, StringConstraints(pattern=r"^v[0-9]+$")]
+    pagination: Pagination | None = None
+    warnings: list[Annotated[str, StringConstraints(max_length=512)]] = Field(default_factory=list)
+    deprecation: str | None = None
+
+
+class HealthResponse(ContractModel):
+    status: Literal["ok"]
+    service: Literal["profino-api"]
+    request_id: RequestId
+
+
+class ReadyResponse(ContractModel):
+    status: Literal["ready"]
+    service: Literal["profino-api"]
+    request_id: RequestId
+    checks: dict[str, Literal["ok", "not_configured"]]

@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://profino.local/contracts/v1",
+  "title": "ProfIno Shared Contracts v1",
+  "type": "object",
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Canonical UUID-compatible identifier string."
+    },
+    "UserId": { "$ref": "#/$defs/Uuid" },
+    "PrincipalId": { "$ref": "#/$defs/Uuid" },
+    "AnonymousSessionId": { "$ref": "#/$defs/Uuid" },
+    "WorkspaceId": { "$ref": "#/$defs/Uuid" },
+    "ConversationId": { "$ref": "#/$defs/Uuid" },
+    "DocumentId": { "$ref": "#/$defs/Uuid" },
+    "MessageId": { "$ref": "#/$defs/Uuid" },
+    "TraceId": { "$ref": "#/$defs/Uuid" },
+    "RequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "description": "Request correlation identifier; UUIDs are preferred, existing safe correlation IDs remain supported."
+    },
+    "ProviderRequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "PrincipalType": {
+      "type": "string",
+      "enum": ["anonymous", "authenticated", "service", "administrator"]
+    },
+    "Role": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AnonymousPrincipal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal_type", "principal_id", "session_id"],
+      "properties": {
+        "principal_type": { "const": "anonymous" },
+        "principal_id": { "$ref": "#/$defs/Uuid" },
+        "session_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
+    "AuthenticatedPrincipal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal_type", "principal_id", "user_id"],
+      "properties": {
+        "principal_type": { "const": "authenticated" },
+        "principal_id": { "$ref": "#/$defs/Uuid" },
+        "user_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
+    "ServicePrincipal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal_type", "principal_id", "service_name"],
+      "properties": {
+        "principal_type": { "const": "service" },
+        "principal_id": { "$ref": "#/$defs/Uuid" },
+        "service_name": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "AdministratorPrincipal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal_type", "principal_id", "operator_id", "role"],
+      "properties": {
+        "principal_type": { "const": "administrator" },
+        "principal_id": { "$ref": "#/$defs/Uuid" },
+        "operator_id": { "$ref": "#/$defs/Uuid" },
+        "role": { "$ref": "#/$defs/Role" }
+      }
+    },
+    "Principal": {
+      "oneOf": [
+        { "$ref": "#/$defs/AnonymousPrincipal" },
+        { "$ref": "#/$defs/AuthenticatedPrincipal" },
+        { "$ref": "#/$defs/ServicePrincipal" },
+        { "$ref": "#/$defs/AdministratorPrincipal" }
+      ],
+      "discriminator": { "propertyName": "principal_type" }
+    },
+    "AnonymousSessionScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope_type", "principal_id", "session_id"],
+      "properties": {
+        "scope_type": { "const": "anonymous_session" },
+        "principal_id": { "$ref": "#/$defs/Uuid" },
+        "session_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
+    "PersonalUserScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope_type", "user_id"],
+      "properties": {
+        "scope_type": { "const": "personal_user" },
+        "user_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
+    "WorkspaceScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope_type", "workspace_id"],
+      "properties": {
+        "scope_type": { "const": "workspace" },
+        "workspace_id": { "$ref": "#/$defs/Uuid" },
+        "user_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
+    "SharedResourceScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope_type", "workspace_id", "resource_id"],
+      "properties": {
+        "scope_type": { "const": "shared_resource" },
+        "workspace_id": { "$ref": "#/$defs/Uuid" },
+        "resource_id": { "$ref": "#/$defs/Uuid" },
+        "owner_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
+    "ServiceOperatorScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope_type", "principal_id"],
+      "properties": {
+        "scope_type": { "const": "service_operator" },
+        "principal_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
+    "ResourceScope": {
+      "oneOf": [
+        { "$ref": "#/$defs/AnonymousSessionScope" },
+        { "$ref": "#/$defs/PersonalUserScope" },
+        { "$ref": "#/$defs/WorkspaceScope" },
+        { "$ref": "#/$defs/SharedResourceScope" },
+        { "$ref": "#/$defs/ServiceOperatorScope" }
+      ],
+      "discriminator": { "propertyName": "scope_type" }
+    },
+    "AuthorizationContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal", "request_id", "action"],
+      "properties": {
+        "principal": { "$ref": "#/$defs/Principal" },
+        "principal_id": { "$ref": "#/$defs/Uuid" },
+        "session_id": { "$ref": "#/$defs/Uuid" },
+        "user_id": { "$ref": "#/$defs/Uuid" },
+        "workspace_id": { "$ref": "#/$defs/Uuid" },
+        "role": { "$ref": "#/$defs/Role" },
+        "request_id": { "$ref": "#/$defs/RequestId" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "FieldError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "message"],
+      "properties": {
+        "field": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error_code", "message", "request_id", "retryable"],
+      "properties": {
+        "error_code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_.-]{2,63}$" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "request_id": { "$ref": "#/$defs/RequestId" },
+        "retryable": { "type": "boolean" },
+        "field_errors": { "type": "array", "items": { "$ref": "#/$defs/FieldError" } },
+        "documentation_url": { "type": "string", "format": "uri" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      }
+    },
+    "Pagination": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "next_cursor": { "type": ["string", "null"], "maxLength": 512 },
+        "has_more": { "type": "boolean" }
+      }
+    },
+    "ResponseMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_id", "api_version"],
+      "properties": {
+        "request_id": { "$ref": "#/$defs/RequestId" },
+        "api_version": { "type": "string", "pattern": "^v[0-9]+$" },
+        "pagination": { "$ref": "#/$defs/Pagination" },
+        "warnings": { "type": "array", "items": { "type": "string", "maxLength": 512 } },
+        "deprecation": { "type": "string", "maxLength": 1024 }
+      }
+    },
+    "HealthResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "service", "request_id"],
+      "properties": {
+        "status": { "const": "ok" },
+        "service": { "const": "profino-api" },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "ReadyResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "service", "request_id", "checks"],
+      "properties": {
+        "status": { "const": "ready" },
+        "service": { "const": "profino-api" },
+        "request_id": { "$ref": "#/$defs/RequestId" },
+        "checks": {
+          "type": "object",
+          "additionalProperties": { "enum": ["ok", "not_configured"] }
+        }
+      }
+    }
+  }
+}

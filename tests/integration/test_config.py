@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from apps.api.app.config import Environment, Settings
+
+
+def test_local_configuration_uses_safe_defaults() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.environment is Environment.LOCAL
+    assert settings.api_host == "127.0.0.1"
+    assert settings.supabase_url == "http://127.0.0.1:54321"
+    assert settings.supabase_service_role_key is None
+
+
+def test_test_configuration_is_deterministic(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("API_PORT", "8100")
+    monkeypatch.setenv("CORS_ORIGINS", '["http://testserver"]')
+
+    first = Settings(_env_file=None)
+    second = Settings(_env_file=None)
+
+    assert first.model_dump() == second.model_dump()
+    assert first.environment is Environment.TEST
+    assert first.api_port == 8100
+    assert first.cors_origins == ["http://testserver"]
+
+
+def test_missing_production_configuration_fails_clearly() -> None:
+    with pytest.raises(ValidationError, match="Production configuration requires"):
+        Settings(_env_file=None, environment=Environment.PRODUCTION)
+
+
+def test_invalid_environment_fails_clearly() -> None:
+    with pytest.raises(ValidationError, match="Input should be 'local', 'test' or 'production'"):
+        Settings(_env_file=None, environment="staging")
+
+
+def test_secret_values_are_not_in_validation_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "do-not-print-this-secret"
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", secret)
+
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None, environment=Environment.PRODUCTION)
+
+    assert secret not in str(error.value)
+
+
+def test_frontend_environment_example_contains_only_public_values() -> None:
+    repository_root = Path(__file__).resolve().parents[2]
+    contents = (repository_root / "apps/web/.env.example").read_text(encoding="utf-8")
+
+    assert "NEXT_PUBLIC_SUPABASE_URL" in contents
+    assert "NEXT_PUBLIC_SUPABASE_ANON_KEY" in contents
+    assert "SUPABASE_SERVICE_ROLE_KEY" not in contents
+    assert "LLM_PROVIDER_API_KEY" not in contents

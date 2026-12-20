@@ -1,0 +1,13 @@
+# Keep secrets and local-only artifacts out of Graphify input.
+.env
+.env.*
+.venv/
+node_modules/
+.next/
+dist/
+coverage/
+.pytest_cache/
+__pycache__/
+supabase/.temp/
+supabase/.branches/
+graphify-out/
