@@ -119,7 +119,11 @@ Task 11 wires the existing session routes to that provider boundary. Memory mode
 
 Local Supabase containers, local database contents, local storage objects, local CLI state, `.env` files, build output, and test artifacts are local-only. They are not production data and must not be committed.
 
-Later phases will define migrations, seed data, application records, vectors, auth records, and storage objects that can be deployed to hosted Supabase PostgreSQL, pgvector, Auth, and Storage under RLS and database policies. This task creates no migrations and pushes no data.
+### Task 12 profile migration
+
+The first durable profile schema is in `supabase/migrations/20261220120000_create_profiles.sql`. Apply it to the local Supabase Docker stack only with `npx supabase db reset` after reviewing the local impact. This task does not push migrations or modify the hosted project.
+
+Later phases will define additional migrations, seed data, application records, vectors, auth records, and storage objects that can be deployed to hosted Supabase PostgreSQL, pgvector, Auth, and Storage under RLS and database policies. Task 12 creates only the local profile migration described above and pushes no data.
 
 ## Production constraint
 
