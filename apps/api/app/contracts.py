@@ -151,12 +151,14 @@ class ReadyResponse(ContractModel):
 
 
 class AnonymousSessionResponse(ContractModel):
-    principal_type: Literal["anonymous"]
+    principal_type: Literal["anonymous", "authenticated"]
     status: Literal["active", "expired", "revoked"]
     created_at: datetime
     expires_at: datetime
     revoked_at: datetime | None = None
     request_id: RequestId
+    user_id: UuidString | None = None
+    is_anonymous: bool | None = None
 
 
 class SessionRevocationResponse(ContractModel):

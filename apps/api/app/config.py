@@ -14,6 +14,11 @@ class Environment(StrEnum):
     PRODUCTION = "production"
 
 
+class AuthBackend(StrEnum):
+    MEMORY = "memory"
+    SUPABASE = "supabase"
+
+
 LOCAL_DEFAULT_CORS_ORIGINS: Final[tuple[str, ...]] = ("http://localhost:3000",)
 LOCAL_DEFAULT_SUPABASE_URL: Final[str] = "http://127.0.0.1:54321"
 
@@ -45,6 +50,8 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="SUPABASE_SERVICE_ROLE_KEY",
     )
+    supabase_auth_timeout_seconds: float = Field(default=10.0, gt=0)
+    auth_backend: AuthBackend = Field(default=AuthBackend.MEMORY, validation_alias="AUTH_BACKEND")
 
     storage_bucket: str = "profino-local"
     storage_max_file_size_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
@@ -65,6 +72,8 @@ class Settings(BaseSettings):
     session_cookie_name: str = "profino_session"
     session_cookie_same_site: Literal["lax", "strict", "none"] = "lax"
     session_cookie_secure: bool | None = None
+    supabase_access_cookie_name: str = "profino_access_token"
+    supabase_refresh_cookie_name: str = "profino_refresh_token"
 
     logging_level: str = "INFO"
 
@@ -77,6 +86,7 @@ class Settings(BaseSettings):
                 self.supabase_url = LOCAL_DEFAULT_SUPABASE_URL
             if self.session_cookie_secure is None:
                 self.session_cookie_secure = False
+            self._validate_auth_backend_requirements()
             return self
 
         missing: list[str] = []
@@ -103,7 +113,21 @@ class Settings(BaseSettings):
         if missing:
             raise ValueError("Production configuration requires valid values for: " + ", ".join(missing))
 
+        self._validate_auth_backend_requirements()
+
         return self
+
+    def _validate_auth_backend_requirements(self) -> None:
+        if self.auth_backend is AuthBackend.SUPABASE:
+            missing: list[str] = []
+            if not self.supabase_url:
+                missing.append("SUPABASE_URL")
+            if self.supabase_publishable_key is None:
+                missing.append("SUPABASE_ANON_KEY")
+            if missing:
+                raise ValueError(
+                    "Supabase authentication backend requires: " + ", ".join(missing)
+                )
 
 
 @lru_cache(maxsize=1)

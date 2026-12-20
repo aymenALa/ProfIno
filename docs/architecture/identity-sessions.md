@@ -27,3 +27,9 @@ Authenticated-user and service-principal placeholders already exist in the share
 Production code will provide a Supabase-backed implementation of `IdentitySessionStore` behind the same protocol. That adapter will own durable storage, transactional updates, expiration cleanup, revocation persistence, and database/RLS integration in a later task. This task makes no Supabase connection and creates no migrations.
 
 The in-memory adapter is explicitly non-production: state is process-local, lost on restart, not shared between workers, and unsuitable for multi-instance deployment. It exists to test service behavior and let later adapters replace persistence without changing the identity service or API contracts.
+
+## Hosted identity decision
+
+For hosted/demo persistence, ProfIno will use Supabase Anonymous Auth rather than treating the Task 7 application cookie as an identity authority. Anonymous Auth creates one real Supabase Auth user per demo/browser session, assigns a stable UUID, and issues an authenticated JWT with `is_anonymous` available for policy decisions. Permanent users will use Supabase Auth with `auth.uid()` as their stable identity.
+
+The future Supabase-backed store will bind the application session to the verified Supabase JWT subject and rely on database RLS. The current `profino_session` cookie remains an in-memory local/test mechanism only; it must never be the sole authorization check. Workspace membership will be modeled separately from authentication identity.

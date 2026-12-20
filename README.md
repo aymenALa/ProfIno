@@ -103,6 +103,18 @@ Backend configuration is typed and validated by `apps/api/app/config.py`. It sup
 
 Configuration loading is deterministic and side-effect free. `get_settings()` caches one validated process configuration; tests can call `get_settings.cache_clear()` when they need a fresh environment.
 
+### Future Supabase Auth settings
+
+The hosted identity strategy is locked to Supabase Anonymous Auth for public demo visitors and Supabase Auth for permanent users. Future implementation work will introduce settings for the Supabase Auth issuer/JWKS validation, auth cookie name and lifetime, secure-cookie policy, and anonymous cleanup/quota policy. These settings are documented here now but are not implemented or loaded by the current API.
+
+Supabase access and refresh tokens will be server-managed in secure HttpOnly cookies with explicit SameSite behavior. `auth.uid()` and the JWT `is_anonymous` claim will drive hosted authorization and RLS; `profino_session` remains only an in-memory local/test cookie until the Supabase adapter is wired into a later approved route boundary.
+
+Task 9 adds the provider-neutral `AuthGateway` boundary and a no-network `SupabaseAuthGateway` adapter under `packages/auth/`. It consumes the typed Supabase URL and publishable/anonymous key from backend configuration, never requires the service-role key for anonymous sign-in, and is not wired into public routes yet. Authentication tokens remain internal `SecretStr` values; use the adapter's safe metadata and redaction helpers for logs or future contracts.
+
+Task 10 adds `AUTH_BACKEND=memory|supabase` and a lazy client factory. Memory remains the default for local/test work. Supabase mode requires `SUPABASE_URL` and `SUPABASE_ANON_KEY`, constructs the official client only on first auth use, and fails closed when required values are missing. Public session routes still use the existing in-memory boundary until a later approved task.
+
+Task 11 wires the existing session routes to that provider boundary. Memory mode preserves the `profino_session` cookie. Supabase mode uses HttpOnly `profino_access_token` and `profino_refresh_token` cookies, returns safe identity metadata only, refreshes expired access tokens when possible, and clears credentials on deletion. Automated tests use fake gateways and do not contact Supabase.
+
 ## Local-only versus hosted data
 
 Local Supabase containers, local database contents, local storage objects, local CLI state, `.env` files, build output, and test artifacts are local-only. They are not production data and must not be committed.

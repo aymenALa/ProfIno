@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from apps.api.app.config import Environment, Settings
+from apps.api.app.config import AuthBackend, Environment, Settings
 
 
 def test_local_configuration_uses_safe_defaults() -> None:
@@ -15,6 +15,7 @@ def test_local_configuration_uses_safe_defaults() -> None:
     assert settings.api_host == "127.0.0.1"
     assert settings.supabase_url == "http://127.0.0.1:54321"
     assert settings.supabase_service_role_key is None
+    assert settings.auth_backend is AuthBackend.MEMORY
 
 
 def test_test_configuration_is_deterministic(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -39,6 +40,16 @@ def test_missing_production_configuration_fails_clearly() -> None:
 def test_invalid_environment_fails_clearly() -> None:
     with pytest.raises(ValidationError, match="Input should be 'local', 'test' or 'production'"):
         Settings(_env_file=None, environment="staging")
+
+
+def test_supabase_backend_requires_publishable_key_without_exposing_secrets() -> None:
+    with pytest.raises(ValueError, match="Supabase authentication backend requires: SUPABASE_ANON_KEY"):
+        Settings(_env_file=None, auth_backend=AuthBackend.SUPABASE)
+
+
+def test_invalid_auth_backend_fails_clearly() -> None:
+    with pytest.raises(ValidationError, match="Input should be 'memory' or 'supabase'"):
+        Settings(_env_file=None, auth_backend="unknown")
 
 
 def test_secret_values_are_not_in_validation_errors(monkeypatch: pytest.MonkeyPatch) -> None:

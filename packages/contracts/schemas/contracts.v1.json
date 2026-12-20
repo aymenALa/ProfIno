@@ -43,7 +43,7 @@
       "additionalProperties": false,
       "required": ["principal_type", "principal_id", "session_id"],
       "properties": {
-        "principal_type": { "const": "anonymous" },
+        "principal_type": { "enum": ["anonymous", "authenticated"] },
         "principal_id": { "$ref": "#/$defs/Uuid" },
         "session_id": { "$ref": "#/$defs/Uuid" }
       }
@@ -239,7 +239,9 @@
         "created_at": { "type": "string", "format": "date-time" },
         "expires_at": { "type": "string", "format": "date-time" },
         "revoked_at": { "type": ["string", "null"], "format": "date-time" },
-        "request_id": { "$ref": "#/$defs/RequestId" }
+        "request_id": { "$ref": "#/$defs/RequestId" },
+        "user_id": { "$ref": "#/$defs/Uuid" },
+        "is_anonymous": { "type": ["boolean", "null"] }
       }
     },
     "SessionRevocationResponse": {

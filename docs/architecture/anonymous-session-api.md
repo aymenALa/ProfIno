@@ -42,3 +42,7 @@ Deletion is idempotent when the cookie is already absent. A successful delete re
 Each client receives a newly generated session cookie and the service stores each session under its own session ID and principal ownership. The API does not use IP addresses or a shared guest account as identity keys. Two sessions cannot resolve each other's state.
 
 This is a development/test boundary only. Sessions disappear on process restart, are not shared between workers, and are not backed by Supabase. A later Supabase-backed store can replace the in-memory adapter without changing these routes or the service contract. Authentication and persistent identity are not implemented.
+
+## Hosted Supabase clarification
+
+The current `profino_session` cookie is not the final hosted identity mechanism. The approved hosted strategy is Supabase Anonymous Auth for public demo visitors and Supabase Auth for permanent users. Hosted persistence will authorize with verified JWT claims and `auth.uid()` enforced by RLS, not with a raw application cookie. The cookie boundary remains useful for local/test behavior until the future Supabase adapter is implemented.

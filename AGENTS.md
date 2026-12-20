@@ -4,6 +4,8 @@
 - Work only on the requested task and do not modify unrelated files.
 - Do not expose secrets, credentials, tokens, or private source content.
 - Never place Supabase service-role keys or other server credentials in frontend code.
+- For hosted/demo persistence, use Supabase Anonymous Auth for public visitors and `auth.uid()` plus verified JWT claims for authorization; never treat `profino_session` as the sole authority.
+- Keep anonymous-user RLS restrictions explicit and restrictive; use `to authenticated`, `(select auth.uid())`, and the JWT `is_anonymous` claim in future policies.
 - Use Graphify-Labs/graphify for scoped codebase understanding when that integration is introduced.
 - Graphify is not an automatic prompt-quota optimizer.
 - Keep the Graphify/code graph separate from runtime hybrid RAG.

@@ -5,8 +5,10 @@ description = "ProfIno stateless FastAPI backend foundation"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "fastapi>=0.115,<1.0",
+  "httpx>=0.28,<1.0",
   "pydantic-settings>=2.7,<3.0",
-  "uvicorn[standard]>=0.34,<1.0"
+  "supabase>=2.34.3,<3.0",
+  "uvicorn[standard]>=0.34,<1.0",
 ]
 
 [tool.uv]
@@ -14,7 +16,6 @@ package = false
 
 [dependency-groups]
 dev = [
-  "httpx>=0.28,<1.0",
   "pytest>=8.0,<9.0"
 ]
 

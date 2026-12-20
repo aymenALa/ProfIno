@@ -15,6 +15,9 @@ from .contracts import (
     ReadyResponse,
     SessionRevocationResponse,
 )
+from .auth_routes import create_supabase_session, delete_supabase_session, get_supabase_session
+from packages.auth.factory import create_auth_gateway
+from packages.auth.gateway import AuthGateway
 from packages.domain.identity import (
     ExpiredSessionError,
     IdentitySessionService,
@@ -55,6 +58,7 @@ app.state.identity_session_service = IdentitySessionService(
     InMemoryIdentitySessionStore(),
     session_ttl=timedelta(seconds=app.state.settings.anonymous_session_ttl_seconds),
 )
+app.state.auth_gateway: AuthGateway = create_auth_gateway(app.state.settings)
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -63,6 +67,10 @@ def get_app_settings(request: Request) -> Settings:
 
 def get_identity_session_service(request: Request) -> IdentitySessionService:
     return request.app.state.identity_session_service
+
+
+def get_auth_gateway(request: Request) -> AuthGateway:
+    return request.app.state.auth_gateway
 
 
 def _session_response(metadata, request: Request) -> AnonymousSessionResponse:
@@ -141,10 +149,12 @@ async def create_anonymous_session(
     request: Request,
     service: IdentitySessionService = Depends(get_identity_session_service),
 ) -> Response:
+    if request.app.state.settings.auth_backend.value == "supabase":
+        return create_supabase_session(request)
     metadata = service.create_anonymous_session()
     response = JSONResponse(
         status_code=201,
-        content=_session_response(metadata, request).model_dump(mode="json"),
+        content=_session_response(metadata, request).model_dump(mode="json", exclude_none=True),
     )
     _set_session_cookie(response, request, metadata.scope.session_id)
     return response
@@ -156,6 +166,8 @@ async def get_current_anonymous_session(
     service: IdentitySessionService = Depends(get_identity_session_service),
 ) -> Response:
     settings: Settings = request.app.state.settings
+    if settings.auth_backend.value == "supabase":
+        return get_supabase_session(request)
     session_id = request.cookies.get(settings.session_cookie_name)
     if not session_id:
         return _error_response(
@@ -195,7 +207,10 @@ async def get_current_anonymous_session(
             message="The session could not be resolved.",
             retryable=True,
         )
-    return _session_response(metadata, request)
+    return JSONResponse(
+        status_code=200,
+        content=_session_response(metadata, request).model_dump(mode="json", exclude_none=True),
+    )
 
 
 @app.delete("/api/v1/sessions/current", response_model=SessionRevocationResponse)
@@ -204,6 +219,8 @@ async def delete_current_anonymous_session(
     service: IdentitySessionService = Depends(get_identity_session_service),
 ) -> Response:
     settings: Settings = request.app.state.settings
+    if settings.auth_backend.value == "supabase":
+        return delete_supabase_session(request)
     session_id = request.cookies.get(settings.session_cookie_name)
     if not session_id:
         response = JSONResponse(
