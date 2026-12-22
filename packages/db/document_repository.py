@@ -14,6 +14,7 @@ from packages.domain.document import (
     DocumentRepository,
     DocumentSourceType,
     DocumentStatus,
+    MAX_DOCUMENT_LIST_LIMIT,
     InMemoryDocumentRepository,
 )
 
@@ -70,6 +71,17 @@ def _row(response: Any) -> Mapping[str, Any] | None:
     if not isinstance(data, Mapping):
         raise DocumentProviderUnavailable()
     return data
+
+
+def _rows(response: Any) -> list[Mapping[str, Any]]:
+    data = getattr(response, "data", None)
+    if data is None and isinstance(response, Mapping):
+        data = response.get("data")
+    if data is None:
+        return []
+    if not isinstance(data, list) or any(not isinstance(item, Mapping) for item in data):
+        raise DocumentProviderUnavailable()
+    return list(data)
 
 
 def _record(data: Mapping[str, Any], owner: DocumentOwner) -> DocumentRecord:
@@ -156,6 +168,32 @@ class SupabaseDocumentRepository(DocumentRepository):
             )
             row = _row(response)
             return _record(row, owner) if row else None
+        except (DocumentProviderTimeout, DocumentProviderUnavailable):
+            raise
+        except Exception as error:
+            raise _safe_provider_error(error) from None
+
+    def list_owned(
+        self,
+        *,
+        owner: DocumentOwner,
+        limit: int,
+        access_token: str | None = None,
+    ) -> list[DocumentRecord]:
+        client = self._client(access_token)
+        bounded_limit = min(max(limit, 1), MAX_DOCUMENT_LIST_LIMIT)
+        try:
+            response = (
+                client.table("documents")
+                .select(_DOCUMENT_COLUMNS)
+                .eq("owner_id", str(owner.principal_id))
+                .neq("status", DocumentStatus.DELETED.value)
+                .order("updated_at", desc=True)
+                .order("id", desc=True)
+                .limit(bounded_limit)
+                .execute()
+            )
+            return [_record(row, owner) for row in _rows(response)]
         except (DocumentProviderTimeout, DocumentProviderUnavailable):
             raise
         except Exception as error:

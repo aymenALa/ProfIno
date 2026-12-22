@@ -213,6 +213,26 @@ class DocumentResponse(ContractModel):
     request_id: RequestId
 
 
+class DocumentListItem(ContractModel):
+    id: DocumentId
+    original_filename: Annotated[str, StringConstraints(min_length=1, max_length=255)]
+    content_type: Annotated[str, StringConstraints(min_length=1, max_length=255)]
+    size_bytes: int = Field(ge=0, le=100 * 1024 * 1024)
+    checksum_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F]{64}$")]
+    status: Literal["uploaded", "processing", "ready", "failed", "deleted"]
+    source_type: Literal["upload", "import"]
+    page_count: int | None = Field(default=None, ge=1, le=100_000)
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime | None = None
+
+
+class DocumentListResponse(ContractModel):
+    documents: list[DocumentListItem]
+    limit: int = Field(ge=1, le=100)
+    request_id: RequestId
+
+
 class IndexingResponse(ContractModel):
     document_id: DocumentId
     status: Literal["ready"]

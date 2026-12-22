@@ -1,7 +1,14 @@
+"use client";
+
 import { ChatWorkspace } from "../components/chat-workspace";
 import { DocumentWorkspace } from "../components/document-workspace";
+import { useState } from "react";
+import type { DocumentLibraryItem } from "../lib/document-client";
 
 export default function HomePage() {
+  const [documents, setDocuments] = useState<DocumentLibraryItem[]>([]);
+  const [selectedDocumentIds, setSelectedDocumentIds] = useState<string[]>([]);
+
   return (
     <main className="min-h-screen overflow-hidden bg-ink text-slate-100">
       <div className="mx-auto flex min-h-screen w-full max-w-5xl items-center px-6 py-16 sm:px-10">
@@ -20,8 +27,8 @@ export default function HomePage() {
             <p className="mt-6 max-w-xl text-lg leading-8 text-slate-300">
               A focused foundation for learning, research, and continuous understanding.
             </p>
-            <ChatWorkspace />
-            <DocumentWorkspace />
+            <ChatWorkspace documents={documents} selectedDocumentIds={selectedDocumentIds} onSelectionChange={setSelectedDocumentIds} />
+            <DocumentWorkspace documents={documents} onDocumentsChange={setDocuments} selectedDocumentIds={selectedDocumentIds} onSelectionChange={setSelectedDocumentIds} />
           </div>
         </section>
       </div>

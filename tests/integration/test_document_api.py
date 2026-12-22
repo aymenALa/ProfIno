@@ -107,3 +107,36 @@ def test_anonymous_sessions_are_isolated_and_invalid_uploads_are_rejected(docume
     )
     assert invalid.status_code == 422
     assert invalid.json()["error_code"] == "DOCUMENT_INVALID"
+
+
+def test_owned_document_library_is_bounded_safe_and_deterministically_ordered(document_app) -> None:
+    client, _ = document_app
+    _session(client)
+    first = client.post("/api/v1/documents", files={"file": ("first.txt", b"first", "text/plain")})
+    second = client.post("/api/v1/documents", files={"file": ("second.txt", b"second", "text/plain")})
+    assert first.status_code == 201 and second.status_code == 201
+
+    listed = client.get("/api/v1/documents?limit=1", headers={"x-request-id": "library-1"})
+    assert listed.status_code == 200
+    payload = listed.json()
+    assert payload["limit"] == 1
+    assert len(payload["documents"]) == 1
+    assert payload["request_id"] == "library-1"
+    assert "owner_id" not in listed.text
+    assert "storage_path" not in listed.text
+    assert payload["documents"][0]["original_filename"] == "second.txt"
+    assert "first document" not in listed.text and "second document" not in listed.text
+
+
+def test_document_library_isolation_and_safe_selection_boundary(document_app) -> None:
+    client, _ = document_app
+    _session(client)
+    created = client.post("/api/v1/documents", files={"file": ("owned.txt", b"owned", "text/plain")})
+    assert created.status_code == 201
+    document_id = created.json()["id"]
+
+    client.post("/api/v1/sessions/anonymous")
+    listed = client.get("/api/v1/documents")
+    assert listed.status_code == 200
+    assert listed.json()["documents"] == []
+    assert "owned.txt" not in listed.text

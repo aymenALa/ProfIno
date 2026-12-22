@@ -288,6 +288,34 @@
         "request_id": { "$ref": "#/$defs/RequestId" }
       }
     },
+    "DocumentListItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "original_filename", "content_type", "size_bytes", "checksum_sha256", "status", "source_type", "created_at", "updated_at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "original_filename": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "content_type": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "size_bytes": { "type": "integer", "minimum": 0, "maximum": 104857600 },
+        "checksum_sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "status": { "enum": ["uploaded", "processing", "ready", "failed", "deleted"] },
+        "source_type": { "enum": ["upload", "import"] },
+        "page_count": { "type": ["integer", "null"], "minimum": 1, "maximum": 100000 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "DocumentListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documents", "limit", "request_id"],
+      "properties": {
+        "documents": { "type": "array", "items": { "$ref": "#/$defs/DocumentListItem" } },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
     "IndexingResponse": {
       "type": "object",
       "additionalProperties": false,

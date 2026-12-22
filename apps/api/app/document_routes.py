@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from packages.domain.document import (
@@ -17,7 +17,7 @@ from packages.domain.document import (
 )
 from packages.domain.indexing import DocumentIndexingService, IndexingError, IndexingRequest
 
-from .contracts import DocumentResponse, ErrorResponse, IndexingResponse
+from .contracts import DocumentListItem, DocumentListResponse, DocumentResponse, ErrorResponse, IndexingResponse
 from .request_identity import (
     RequestIdentityContext,
     get_request_identity,
@@ -65,6 +65,43 @@ def _response(document, request: Request) -> DocumentResponse:
         created_at=document.created_at,
         request_id=request.state.request_id,
     )
+
+
+def _list_item(document) -> DocumentListItem:
+    return DocumentListItem(
+        id=str(document.id),
+        original_filename=document.original_filename,
+        content_type=document.content_type,
+        size_bytes=document.size_bytes,
+        checksum_sha256=document.checksum_sha256,
+        status=document.status.value,
+        source_type=document.source_type.value,
+        page_count=document.page_count,
+        created_at=document.created_at,
+        updated_at=document.updated_at,
+        expires_at=document.expires_at,
+    )
+
+
+@router.get("", response_model=DocumentListResponse)
+def list_documents(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=100),
+    identity: RequestIdentityContext = Depends(get_request_identity),
+) -> DocumentListResponse | JSONResponse:
+    try:
+        documents = request.app.state.document_repository.list_owned(
+            owner=_owner(identity),
+            limit=limit,
+            access_token=get_request_identity_access_token(request),
+        )
+        return DocumentListResponse(
+            documents=[_list_item(document) for document in documents],
+            limit=limit,
+            request_id=request.state.request_id,
+        )
+    except DocumentError as error:
+        return _error(request, error)
 
 
 @router.post("", response_model=DocumentResponse, status_code=201)

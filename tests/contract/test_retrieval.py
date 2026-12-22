@@ -70,6 +70,49 @@ def test_keyword_retrieval_is_owner_scoped_and_has_provenance() -> None:
     assert response.diagnostics.keyword_count == 2
 
 
+@pytest.mark.parametrize("query", ["PYTHON, SECURITY!", "Which Python security?", "security?"])
+def test_keyword_retrieval_is_case_and_punctuation_tolerant_for_short_questions(query: str) -> None:
+    retriever = InMemoryHybridRetriever(seeded_repository())
+
+    response = retriever.retrieve(
+        RetrievalRequest(query=query, mode=RetrievalSearchMode.KEYWORD, top_k=5), owner=OWNER
+    )
+
+    assert response.results
+    assert response.results[0].provenance.document_id == DOC_A
+
+
+def test_hybrid_keeps_keyword_results_when_vector_results_are_empty() -> None:
+    repository = InMemoryDocumentChunkRepository(embedding_dimension=32)
+    repository.create(make_chunk(DOC_A, 0, "rare retrieval anchor"), owner=OWNER)
+    retriever = InMemoryHybridRetriever(repository)
+
+    response = retriever.retrieve(
+        RetrievalRequest(query="rare anchor", mode=RetrievalSearchMode.HYBRID),
+        owner=OWNER,
+        query_vector=vector(0),
+    )
+
+    assert response.diagnostics.keyword_count == 1
+    assert response.diagnostics.vector_count == 0
+    assert [result.provenance.document_id for result in response.results] == [DOC_A]
+
+
+def test_hybrid_does_not_drop_keyword_match_because_of_a_low_confidence_vector_match() -> None:
+    repository = InMemoryDocumentChunkRepository(embedding_dimension=32)
+    repository.create(make_chunk(DOC_A, 0, "rare retrieval anchor"), owner=OWNER)
+    repository.create(make_chunk(DOC_B, 0, "unrelated vector material"), owner=OWNER, embedding_model="fake", embedding=vector(1))
+    retriever = InMemoryHybridRetriever(repository)
+
+    response = retriever.retrieve(
+        RetrievalRequest(query="rare anchor", mode=RetrievalSearchMode.HYBRID),
+        owner=OWNER,
+        query_vector=vector(1),
+    )
+
+    assert DOC_A in [result.provenance.document_id for result in response.results]
+
+
 def test_vector_and_hybrid_retrieval_are_deterministic_and_deduplicated() -> None:
     retriever = InMemoryHybridRetriever(seeded_repository())
     request = RetrievalRequest(query="Python", mode=RetrievalSearchMode.HYBRID, top_k=2)

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 MAX_DOCUMENT_SIZE_BYTES = 100 * 1024 * 1024
+MAX_DOCUMENT_LIST_LIMIT = 100
 
 
 class DocumentStatus(StrEnum):
@@ -111,6 +112,14 @@ class DocumentRepository(Protocol):
         access_token: str | None = None,
     ) -> DocumentRecord | None: ...
 
+    def list_owned(
+        self,
+        *,
+        owner: DocumentOwner,
+        limit: int,
+        access_token: str | None = None,
+    ) -> list[DocumentRecord]: ...
+
     def delete(
         self,
         document_id: UUID,
@@ -175,6 +184,22 @@ class InMemoryDocumentRepository:
         access_token: str | None = None,
     ) -> DocumentRecord | None:
         return self._documents.get((owner.key(), document_id))
+
+    def list_owned(
+        self,
+        *,
+        owner: DocumentOwner,
+        limit: int,
+        access_token: str | None = None,
+    ) -> list[DocumentRecord]:
+        bounded_limit = min(max(limit, 1), MAX_DOCUMENT_LIST_LIMIT)
+        documents = [
+            document
+            for (document_owner, _), document in self._documents.items()
+            if document_owner == owner.key() and document.status is not DocumentStatus.DELETED
+        ]
+        documents.sort(key=lambda item: (item.updated_at, item.created_at, str(item.id)), reverse=True)
+        return documents[:bounded_limit]
 
     def delete(
         self,

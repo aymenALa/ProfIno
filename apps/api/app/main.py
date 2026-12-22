@@ -185,6 +185,7 @@ app.state.rag_chat_service = RAGChatService(
     DeterministicContextAssembler(),
     app.state.llm_gateway,
     app.state.quota_service,
+    document_repository=app.state.document_repository,
     embedding_provider=app.state.settings.embedding_provider,
     embedding_model=app.state.settings.embedding_model,
     embedding_dimension=app.state.settings.embedding_dimension,

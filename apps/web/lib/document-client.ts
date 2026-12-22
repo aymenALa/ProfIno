@@ -13,6 +13,20 @@ export type DocumentMetadata = {
   request_id: string;
 };
 
+export type DocumentLibraryItem = Omit<DocumentMetadata, "request_id" | "status"> & {
+  status: Exclude<DocumentStatus, "uploading">;
+  source_type: "upload" | "import";
+  page_count: number | null;
+  updated_at: string;
+  expires_at: string | null;
+};
+
+export type DocumentListResponse = {
+  documents: DocumentLibraryItem[];
+  limit: number;
+  request_id: string;
+};
+
 export type IndexingMetadata = {
   document_id: string;
   status: "ready";
@@ -55,6 +69,10 @@ export async function uploadDocument(file: File): Promise<DocumentMetadata> {
   const form = new FormData();
   form.append("file", file, file.name);
   return api.post<DocumentMetadata>("/api/v1/documents", form);
+}
+
+export function listDocuments(limit = 50): Promise<DocumentListResponse> {
+  return api.get<DocumentListResponse>(`/api/v1/documents?limit=${limit}`);
 }
 
 export function indexDocument(documentId: string): Promise<IndexingMetadata> {

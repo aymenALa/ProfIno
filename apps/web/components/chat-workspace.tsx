@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import { bootstrapAnonymousSession, type SessionState } from "../lib/session-client";
 import { sendRagTurn, safeRagErrorMessage, type RagCitation } from "../lib/rag-client";
+import type { DocumentLibraryItem } from "../lib/document-client";
 
 type ChatMessage = {
   id: string;
@@ -13,13 +14,19 @@ type ChatMessage = {
   failed?: boolean;
 };
 
+type ChatWorkspaceProps = {
+  documents: DocumentLibraryItem[];
+  selectedDocumentIds: string[];
+  onSelectionChange: (documentIds: string[]) => void;
+};
+
 function newId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : `message-${Date.now()}`;
 }
 
-export function ChatWorkspace() {
+export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChange }: ChatWorkspaceProps) {
   const [session, setSession] = useState<SessionState | { status: "loading" }>({ status: "loading" });
   const [conversationId, setConversationId] = useState<string | undefined>();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -65,6 +72,7 @@ export function ChatWorkspace() {
       const response = await sendRagTurn({
         ...(conversationId ? { conversation_id: conversationId } : {}),
         query: normalized,
+        document_ids: selectedDocumentIds,
         mode: "hybrid",
         top_k: 8,
       });
@@ -101,6 +109,7 @@ export function ChatWorkspace() {
     setQuery("");
     setError(null);
     setFailedQuery(null);
+    onSelectionChange([]);
   };
 
   return (
@@ -188,6 +197,20 @@ export function ChatWorkspace() {
         <div className="rounded-2xl border border-white/10 bg-panel/80 p-5 text-sm text-slate-400">
           <p className="font-medium text-slate-200">Sources</p>
           <p className="mt-2 leading-6">Citations appear beneath responses when indexed documents contribute context.</p>
+          <div className="mt-4 space-y-2" aria-label="Ready documents for retrieval">
+            {documents.filter((document) => document.status === "ready").map((document) => (
+              <button
+                key={document.id}
+                type="button"
+                aria-pressed={selectedDocumentIds.includes(document.id)}
+                onClick={() => onSelectionChange(selectedDocumentIds.includes(document.id) ? selectedDocumentIds.filter((id) => id !== document.id) : [...selectedDocumentIds, document.id])}
+                className="flex w-full items-center justify-between gap-2 rounded-md border border-white/10 px-3 py-2 text-left text-xs text-slate-300 hover:border-cyan/40"
+              >
+                <span className="truncate">{document.original_filename}</span><span className="text-cyan-200">{selectedDocumentIds.includes(document.id) ? "Selected" : "Select"}</span>
+              </button>
+            ))}
+            <p className="text-xs text-slate-500">{selectedDocumentIds.length} document{selectedDocumentIds.length === 1 ? "" : "s"} scoped</p>
+          </div>
         </div>
       </aside>
     </section>

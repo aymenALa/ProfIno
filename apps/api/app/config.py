@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     llm_provider: str = "disabled"
     llm_model: str = "not-configured"
     llm_enabled: bool = False
+    llm_provider_base_url: str = Field(
+        default="https://api.groq.com/openai/v1",
+        validation_alias="LLM_PROVIDER_BASE_URL",
+    )
     llm_request_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     llm_max_input_tokens: int = Field(default=8_000, gt=0, le=128_000)
     llm_max_output_tokens: int = Field(default=1_000, gt=0, le=32_000)
@@ -133,6 +137,17 @@ class Settings(BaseSettings):
     def validate_environment_requirements(self) -> Settings:
         self._validate_chunking_requirements()
         if self.environment is not Environment.PRODUCTION:
+            # Local and test runs are intentionally self-contained. The disabled
+            # defaults are upgraded to deterministic gateways; an explicitly
+            # configured provider is still validated by its provider requirements.
+            if not self.embedding_enabled and self.embedding_provider == "disabled":
+                self.embedding_enabled = True
+                self.embedding_provider = "fake"
+                self.embedding_model = "deterministic-v1"
+            if not self.llm_enabled and self.llm_provider == "disabled":
+                self.llm_enabled = True
+                self.llm_provider = "fake"
+                self.llm_model = "deterministic-v1"
             if self.api_host is None:
                 self.api_host = "127.0.0.1"
             if self.supabase_url is None:
@@ -159,7 +174,7 @@ class Settings(BaseSettings):
             missing.append("API_HOST (must not be localhost in production)")
         if any(origin.startswith(("http://localhost", "http://127.0.0.1")) for origin in self.cors_origins):
             missing.append("CORS_ORIGINS (must not contain localhost in production)")
-        if self.llm_enabled and self.llm_provider_api_key is None:
+        if self.llm_enabled and self.llm_provider != "fake" and self.llm_provider_api_key is None:
             missing.append("LLM_PROVIDER_API_KEY when LLM_ENABLED=true")
         if self.session_cookie_secure is False:
             missing.append("SESSION_COOKIE_SECURE=true in production")
@@ -224,10 +239,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_llm_requirements(self) -> Settings:
+        if self.environment is Environment.PRODUCTION and self.llm_provider == "fake":
+            raise ValueError("LLM_PROVIDER=fake is allowed only in local or test environments")
         if self.llm_enabled:
             if not self.llm_provider or self.llm_provider == "disabled":
                 raise ValueError("LLM_PROVIDER must be configured when LLM_ENABLED=true")
-            if not self.llm_model:
+            if not self.llm_model or self.llm_model == "not-configured":
                 raise ValueError("LLM_MODEL must be configured when LLM_ENABLED=true")
             if self.llm_provider != "fake" and self.llm_provider_api_key is None:
                 raise ValueError("LLM_PROVIDER_API_KEY is required when a real LLM provider is enabled")
@@ -235,6 +252,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_embedding_requirements(self) -> Settings:
+        if self.environment is Environment.PRODUCTION and self.embedding_provider == "fake":
+            raise ValueError("EMBEDDING_PROVIDER=fake is allowed only in local or test environments")
         if self.embedding_enabled:
             if not self.embedding_provider or self.embedding_provider == "disabled":
                 raise ValueError("EMBEDDING_PROVIDER must be configured when EMBEDDING_ENABLED=true")

@@ -70,7 +70,9 @@ export const api = {
   post: <T>(path: string, body?: unknown) =>
     apiRequest<T>(path, {
       method: "POST",
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined
+        ? {}
+        : { body: typeof FormData !== "undefined" && body instanceof FormData ? body : JSON.stringify(body) }),
     }),
   delete: <T>(path: string) => apiRequest<T>(path, { method: "DELETE" }),
 };

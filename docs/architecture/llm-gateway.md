@@ -10,7 +10,7 @@ Provider failures use safe categories such as disabled, invalid request, timeout
 
 ## Deterministic fake gateway
 
-`FakeLLMGateway` is the current adapter for tests and local orchestration. It makes no network calls, needs no credentials, returns deterministic content and usage, and can simulate latency, timeout, unavailable, invalid-request, rate-limit, or malformed-response failures. A disabled gateway fails closed; there is no silent provider fallback.
+`FakeLLMGateway` remains the adapter for tests and local orchestration. It makes no network calls, needs no credentials, returns deterministic content and usage, and can simulate latency, timeout, unavailable, invalid-request, rate-limit, or malformed-response failures. `GroqLLMGateway` is the real text-generation adapter and uses Groq's OpenAI-compatible `/chat/completions` endpoint through bounded `httpx` timeouts. A disabled gateway fails closed; there is no silent provider fallback.
 
 ## Token quota semantics
 
@@ -18,10 +18,10 @@ When a quota service is supplied, generation first reserves an estimate of input
 
 ## Configuration and secrets
 
-Provider selection, model, enabled state, request timeout, and input/output limits are typed settings. Local and test defaults keep the provider disabled. Enabling a real provider requires a backend-only `SecretStr` key in production; no provider key is present in frontend configuration, logs, errors, serialized responses, or tests. Prompt contents are not logged by the gateway.
+Provider selection, model, enabled state, configurable provider base URL, request timeout, and input/output limits are typed settings. Local and test defaults use the deterministic fake gateway unless a provider is explicitly selected. Groq requires `LLM_PROVIDER=groq`, an explicit model, and a backend-only `SecretStr` key. No provider key is present in frontend configuration, logs, errors, serialized responses, or tests. Prompt contents are not logged by the gateway.
 
 ## Future adapters
 
-A real provider adapter may implement `LLMGateway` behind the same contracts and use the configured timeout and limits. It must use an explicit transport timeout, translate SDK errors into the safe categories, and preserve quota finalization/release semantics. Provider SDK types must not leak into domain or route code.
+Additional provider adapters may implement `LLMGateway` behind the same contracts and use the configured timeout and limits. The Groq adapter translates provider-neutral messages and approved generation parameters, maps HTTP, timeout, transport, and malformed-response failures to safe categories, and preserves quota finalization/release semantics. Provider SDK types must not leak into domain or route code. Automated tests inject `httpx.MockTransport`; they never contact Groq.
 
 Graphify remains a development-time codebase graph for scoped source understanding, relationship discovery, and explainability. It is not an LLM prompt-quota optimizer. Runtime token reduction belongs to future hybrid RAG retrieval limits, reranking, summaries, context budgets, and caching.

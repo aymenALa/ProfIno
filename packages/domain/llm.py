@@ -131,6 +131,10 @@ class LLMProviderUnavailable(LLMGatewayError):
     retryable = True
 
 
+class LLMProviderAuthenticationError(LLMGatewayError):
+    error_code = "LLM_PROVIDER_AUTHENTICATION_FAILED"
+
+
 class LLMProviderRateLimited(LLMGatewayError):
     error_code = "LLM_PROVIDER_RATE_LIMITED"
     retryable = True
@@ -314,5 +318,17 @@ def create_llm_gateway(settings, *, quota_service: QuotaService | None = None) -
         return FakeLLMGateway(
             quota_service=quota_service,
             timeout_seconds=settings.llm_request_timeout_seconds,
+        )
+    if settings.llm_provider == "groq":
+        from .groq import GroqLLMGateway
+
+        if settings.llm_provider_api_key is None:
+            raise UnsupportedLLMModel("The Groq provider requires a server-side API key.")
+        return GroqLLMGateway(
+            api_key=settings.llm_provider_api_key,
+            model=settings.llm_model,
+            base_url=settings.llm_provider_base_url,
+            timeout_seconds=settings.llm_request_timeout_seconds,
+            quota_service=quota_service,
         )
     raise UnsupportedLLMModel("No adapter is registered for the configured LLM provider.")

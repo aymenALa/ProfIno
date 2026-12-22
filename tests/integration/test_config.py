@@ -6,6 +6,8 @@ import pytest
 from pydantic import ValidationError
 
 from apps.api.app.config import AuthBackend, Environment, PersistenceBackend, Settings
+from packages.domain.embedding import FakeEmbeddingGateway, create_embedding_gateway
+from packages.domain.llm import LLMCompletionRequest, FakeLLMGateway, create_llm_gateway
 
 
 def test_local_configuration_uses_safe_defaults() -> None:
@@ -98,11 +100,51 @@ def test_chunking_configuration_is_validated() -> None:
 def test_llm_configuration_has_safe_deterministic_defaults() -> None:
     settings = Settings(_env_file=None)
 
-    assert settings.llm_enabled is False
-    assert settings.llm_provider == "disabled"
+    assert settings.llm_enabled is True
+    assert settings.llm_provider == "fake"
+    assert settings.llm_model == "deterministic-v1"
     assert settings.llm_request_timeout_seconds == 30.0
     assert settings.llm_max_input_tokens == 8_000
     assert settings.llm_max_output_tokens == 1_000
+
+
+def test_local_and_test_configuration_select_the_deterministic_llm_gateway() -> None:
+    local = Settings(_env_file=None, environment=Environment.LOCAL)
+    test = Settings(_env_file=None, environment=Environment.TEST)
+
+    assert isinstance(create_llm_gateway(local), FakeLLMGateway)
+    assert isinstance(create_llm_gateway(test), FakeLLMGateway)
+
+
+def test_local_llm_generation_is_deterministic_without_credentials() -> None:
+    gateway = create_llm_gateway(Settings(_env_file=None, environment=Environment.LOCAL))
+    request = LLMCompletionRequest(
+        model={"provider": "fake", "model": "deterministic-v1"},
+        messages=[{"role": "user", "content": "local generation"}],
+        parameters={"max_output_tokens": 16},
+    )
+
+    first = gateway.complete(request, request_id="local-1")
+    second = gateway.complete(request, request_id="local-1")
+    assert first.model_dump(mode="json") == second.model_dump(mode="json")
+    assert first.content.startswith("Fake response:")
+
+
+def test_production_rejects_fake_llm_selection() -> None:
+    with pytest.raises(ValueError, match="only in local or test"):
+        Settings(
+            _env_file=None,
+            environment=Environment.PRODUCTION,
+            api_host="api.example.com",
+            cors_origins=["https://app.example.com"],
+            supabase_url="https://example.supabase.co",
+            supabase_publishable_key="publishable-placeholder",
+            supabase_service_role_key="server-placeholder",
+            session_cookie_secure=True,
+            llm_enabled=True,
+            llm_provider="fake",
+            llm_model="deterministic-v1",
+        )
 
 
 def test_enabled_llm_requires_provider_and_model() -> None:
@@ -124,6 +166,33 @@ def test_enabled_real_llm_requires_secret_key_without_echoing_it() -> None:
     assert secret not in str(error.value)
 
 
+def test_enabled_groq_requires_server_side_secret_key() -> None:
+    with pytest.raises(ValueError, match="LLM_PROVIDER_API_KEY"):
+        Settings(
+            _env_file=None,
+            llm_enabled=True,
+            llm_provider="groq",
+            llm_model="llama-3.3-70b-versatile",
+        )
+
+
+def test_production_groq_requires_complete_provider_configuration() -> None:
+    with pytest.raises(ValueError, match="LLM_PROVIDER_API_KEY"):
+        Settings(
+            _env_file=None,
+            environment=Environment.PRODUCTION,
+            api_host="api.example.com",
+            cors_origins=["https://app.example.com"],
+            supabase_url="https://example.supabase.co",
+            supabase_publishable_key="publishable-placeholder",
+            supabase_service_role_key="server-placeholder",
+            session_cookie_secure=True,
+            llm_enabled=True,
+            llm_provider="groq",
+            llm_model="llama-3.3-70b-versatile",
+        )
+
+
 def test_enabled_real_embedding_requires_secret_key_without_echoing_it() -> None:
     secret = "embedding-provider-secret"
     with pytest.raises(ValueError, match="EMBEDDING_PROVIDER_API_KEY") as error:
@@ -139,10 +208,36 @@ def test_enabled_real_embedding_requires_secret_key_without_echoing_it() -> None
 def test_embedding_configuration_has_safe_defaults() -> None:
     settings = Settings(_env_file=None)
 
-    assert settings.embedding_enabled is False
-    assert settings.embedding_provider == "disabled"
+    assert settings.embedding_enabled is True
+    assert settings.embedding_provider == "fake"
+    assert settings.embedding_model == "deterministic-v1"
     assert settings.embedding_dimension == 32
     assert settings.embedding_max_batch_size == 32
+
+
+def test_local_and_test_configuration_select_the_deterministic_gateway() -> None:
+    local = Settings(_env_file=None, environment=Environment.LOCAL)
+    test = Settings(_env_file=None, environment=Environment.TEST)
+
+    assert isinstance(create_embedding_gateway(local), FakeEmbeddingGateway)
+    assert isinstance(create_embedding_gateway(test), FakeEmbeddingGateway)
+
+
+def test_production_rejects_fake_embedding_selection() -> None:
+    with pytest.raises(ValueError, match="only in local or test"):
+        Settings(
+            _env_file=None,
+            environment=Environment.PRODUCTION,
+            api_host="api.example.com",
+            cors_origins=["https://app.example.com"],
+            supabase_url="https://example.supabase.co",
+            supabase_publishable_key="publishable-placeholder",
+            supabase_service_role_key="server-placeholder",
+            session_cookie_secure=True,
+            embedding_enabled=True,
+            embedding_provider="fake",
+            embedding_model="deterministic-v1",
+        )
 
 
 def test_embedding_dimension_is_locked_to_the_pgvector_schema() -> None:

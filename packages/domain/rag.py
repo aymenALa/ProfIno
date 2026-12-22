@@ -11,7 +11,9 @@ from .context import (
     ContextAssemblyError,
     ContextAssembler,
     ContextBudget,
+    build_grounded_prompt,
 )
+from .document import DocumentError, DocumentNotFound, DocumentOwner as DocumentOwnerModel, DocumentRepository
 from .conversation import (
     ConversationError,
     ConversationMessageRole,
@@ -127,6 +129,18 @@ class RAGConversationOwnershipDenied(RAGError):
     status_code = 403
 
 
+class RAGDocumentNotFound(RAGError):
+    error_code = "RAG_DOCUMENT_NOT_FOUND"
+    status_code = 404
+    message = "The selected document is not available in this session."
+
+
+class RAGDocumentSelectionUnavailable(RAGError):
+    error_code = "RAG_DOCUMENT_SELECTION_UNAVAILABLE"
+    message = "The selected documents could not be verified."
+    retryable = True
+
+
 class RAGUnsupportedConversationState(RAGError):
     error_code = "RAG_CONVERSATION_STATE_UNSUPPORTED"
     status_code = 409
@@ -186,6 +200,7 @@ class RAGChatService:
         llm_gateway: LLMGateway,
         quota_service: QuotaService,
         *,
+        document_repository: DocumentRepository | None = None,
         embedding_provider: str = "fake",
         embedding_model: str = "deterministic-v1",
         embedding_dimension: int = 32,
@@ -202,6 +217,7 @@ class RAGChatService:
         self._context_assembler = context_assembler
         self._llm_gateway = llm_gateway
         self._quota_service = quota_service
+        self._document_repository = document_repository
         self._embedding_provider = embedding_provider
         self._embedding_model = embedding_model
         self._embedding_dimension = embedding_dimension
@@ -228,23 +244,30 @@ class RAGChatService:
         except (RequestQuotaExceeded, TokenQuotaExceeded, QuotaError):
             raise RAGQuotaExceeded() from None
 
+        self._validate_document_selection(request, owner, access_token=access_token)
         conversation, created_conversation = self._load_or_create(
             request.conversation_id, owner, access_token=access_token
         )
         try:
-            query_vector = self._query_vector(request, request_id) if request.mode is not RetrievalSearchMode.KEYWORD else None
+            document_owner = self._document_owner(owner)
+            retrieval_mode = self._effective_retrieval_mode(request.mode)
+            query_vector = (
+                self._query_vector(request, request_id)
+                if retrieval_mode is not RetrievalSearchMode.KEYWORD
+                else None
+            )
             retrieval = self._retriever.retrieve(
                 RetrievalRequest(
                     query=request.query,
                     filters=RetrievalFilters(document_ids=request.document_ids),
                     top_k=request.top_k,
                     min_score=request.min_score,
-                    mode=request.mode,
+                    mode=retrieval_mode,
                     keyword_weight=0.5,
                     vector_weight=0.5,
                     request_id=request_id,
                 ),
-                owner=owner,
+                owner=document_owner,
                 query_vector=query_vector,
                 access_token=access_token,
             )
@@ -276,7 +299,7 @@ class RAGChatService:
                 ),
                 diagnostics=RAGDiagnostics(
                     request_id=request_id,
-                    retrieval_mode=request.mode,
+                    retrieval_mode=retrieval.diagnostics.mode,
                     retrieved_count=len(retrieval.results),
                     selected_context_count=assembled.diagnostics.selected_chunk_count,
                     omitted_context_count=assembled.diagnostics.omitted_chunk_count,
@@ -293,6 +316,47 @@ class RAGChatService:
         except (EmbeddingError, RetrievalError, ContextAssemblyError, LLMGatewayError, ConversationError, Exception) as error:
             self._cleanup_new_conversation(conversation, owner, created_conversation, access_token)
             raise self._map_error(error) from None
+
+    def _validate_document_selection(
+        self,
+        request: RAGChatRequest,
+        owner: ConversationOwner,
+        *,
+        access_token: str | None,
+    ) -> None:
+        if not request.document_ids or self._document_repository is None:
+            return
+        document_owner = self._document_owner(owner)
+        for document_id in request.document_ids:
+            try:
+                document = self._document_repository.get(
+                    document_id,
+                    owner=document_owner,
+                    access_token=access_token,
+                )
+            except DocumentNotFound:
+                document = None
+            except DocumentError:
+                raise RAGDocumentSelectionUnavailable() from None
+            if document is None or document.status.value != "ready":
+                raise RAGDocumentNotFound() from None
+
+    @staticmethod
+    def _document_owner(owner: ConversationOwner) -> DocumentOwnerModel:
+        return DocumentOwnerModel(
+            principal_type=owner.principal_type,
+            principal_id=owner.principal_id,
+            session_id=owner.session_id,
+        )
+
+    def _effective_retrieval_mode(self, requested: RetrievalSearchMode) -> RetrievalSearchMode:
+        # Deterministic 32-dimensional vectors are useful for exercising the
+        # vector boundary, but they do not carry semantic meaning. Keep explicit
+        # vector mode available while making hybrid RAG keyword-authoritative
+        # until a real embedding provider is configured.
+        if self._embedding_provider == "fake" and requested is RetrievalSearchMode.HYBRID:
+            return RetrievalSearchMode.KEYWORD
+        return requested
 
     def _query_vector(self, request: RAGChatRequest, request_id: str):
         try:
@@ -312,18 +376,21 @@ class RAGChatService:
             raise
 
     def _generate(self, request: RAGChatRequest, context: AssembledContext, owner: ConversationOwner, request_id: str):
-        context_text = context.context_text or "(No relevant indexed context was found.)"
-        prompt = f"Question:\n{request.query}\n\nRetrieved context:\n{context_text}"
+        grounded_prompt = build_grounded_prompt(
+            query=request.query,
+            context=context,
+            selected_document=bool(request.document_ids),
+        )
         try:
-            return self._llm_gateway.complete(
+            generated = self._llm_gateway.complete(
                 LLMCompletionRequest(
                     model=LLMModelIdentifier(provider=self._llm_provider, model=self._llm_model),
                     messages=[
                         LLMMessage(
                             role=LLMMessageRole.SYSTEM,
-                            content="Answer using the supplied context. Never invent citations or claim fake-provider output is authoritative.",
+                            content=grounded_prompt.system_instruction,
                         ),
-                        LLMMessage(role=LLMMessageRole.USER, content=prompt),
+                        LLMMessage(role=LLMMessageRole.USER, content=grounded_prompt.user_message),
                     ],
                     parameters=LLMGenerationParameters(max_output_tokens=self._max_output_tokens),
                     max_input_tokens=self._max_input_tokens,
@@ -331,6 +398,13 @@ class RAGChatService:
                 quota_principal=owner.quota_principal(),
                 request_id=request_id,
             )
+            if request.document_ids and not grounded_prompt.has_evidence:
+                return generated.model_copy(
+                    update={
+                        "content": "I couldn't find that information in the selected document."
+                    }
+                )
+            return generated
         except LLMGatewayError as error:
             if error.error_code == "LLM_PROVIDER_TIMEOUT":
                 raise RAGGenerationTimeout() from None

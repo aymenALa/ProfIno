@@ -177,10 +177,21 @@ class HybridRetriever(Protocol):
 
 
 _TOKEN_PATTERN = re.compile(r"[\w]+", re.UNICODE)
+_KEYWORD_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how",
+        "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was",
+        "what", "when", "where", "which", "who", "why", "with",
+    }
+)
 
 
 def _tokens(value: str) -> set[str]:
-    return {token.casefold() for token in _TOKEN_PATTERN.findall(value)}
+    return {
+        token.casefold()
+        for token in _TOKEN_PATTERN.findall(value)
+        if token.casefold() not in _KEYWORD_STOPWORDS
+    }
 
 
 def _provenance(record: DocumentChunkRecord) -> RetrievalProvenance:
