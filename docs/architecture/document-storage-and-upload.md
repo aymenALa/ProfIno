@@ -16,9 +16,9 @@ The owner ID and storage root are never accepted from the client. Safe metadata 
 
 ## Metadata versus object storage
 
-`public.documents` stores lifecycle metadata, ownership, checksum, and the future storage object path. Raw document content is never stored in the metadata table, logs, or responses. The storage boundary uses `InMemoryObjectStorage` for deterministic tests and `SupabaseObjectStorage` for a future configured Supabase Storage bucket.
+`public.documents` stores lifecycle metadata, ownership, checksum, and the future storage object path. Raw document content is never stored in the metadata table, logs, or responses. The storage boundary uses `InMemoryObjectStorage` for deterministic tests and `SupabaseObjectStorage` for the private `profino-local` Supabase Storage bucket.
 
-The Supabase adapter uses the installed SDK's supported `client.storage.from_(bucket).upload(...)` and `.remove(...)` methods with the caller's access token and publishable key. It does not create buckets and never uses a service-role key.
+The Supabase adapter uses the installed SDK's supported `client.storage.from_(bucket).upload(...)`, `.download(...)`, and `.remove(...)` methods with the caller's access token and publishable key. Bucket creation is migration-owned and the adapter never uses a service-role key.
 
 ## Validation and allowed types
 
@@ -33,7 +33,7 @@ Files must be non-empty and no larger than 100 MiB. Filenames cannot contain nul
 
 ## Ownership and anonymous isolation
 
-Document owners come only from the verified request identity. Supabase persistence uses `auth.uid()` through `TO authenticated` RLS policies. Anonymous Supabase users may own isolated temporary documents under their own Auth UUID; another anonymous or permanent user cannot access them. Memory mode includes the session scope in its ownership key.
+Document owners come only from the verified request identity. Supabase persistence uses `auth.uid()` through `TO authenticated` RLS policies. Supabase Anonymous Auth users are allowed to own isolated temporary objects because they use the `authenticated` Postgres role and have their own verified `auth.uid()`. The policies do not grant the public `anon` role, so anonymous Auth users cannot access permanent users' objects and permanent users cannot access theirs. `expires_at` and future cleanup provide the retention boundary. Memory mode includes the session scope in its ownership key.
 
 ## Compensation behavior
 
@@ -41,8 +41,8 @@ Upload follows object-first, metadata-second ordering. A metadata failure trigge
 
 ## Future insertion points
 
-Document status and `expires_at` provide lifecycle hooks for future extraction and retention workers. A later task may add text extraction, chunk persistence, embeddings, hybrid RAG, citations, and storage download/preview boundaries. No storage bucket is created by this task.
+Document status and `expires_at` provide lifecycle hooks for future extraction and retention workers. A later task may add text extraction, chunk persistence, embeddings, hybrid RAG, citations, and storage preview boundaries. The `20261222200000_document_storage_bucket_rls.sql` migration creates or updates only the private `profino-local` bucket and its owner-scoped insert/select/delete policies.
 
 ## Verification and deployment boundary
 
-The migration and adapters are verified against the local Supabase Docker database and deterministic fakes. Hosted document schema or storage deployment is intentionally deferred. The existing hosted project and its storage settings remain unchanged.
+The migration and adapters are verified against the local Supabase Docker database when Docker and the Supabase CLI are available, plus deterministic static security tests. Hosted document schema or storage deployment is intentionally deferred. The existing hosted project and its storage settings remain unchanged. Local verification uses `npx.cmd supabase db reset --no-seed` followed by catalog inspection; it must never target a linked hosted project.

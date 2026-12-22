@@ -31,6 +31,12 @@ _CHUNK_COLUMNS = (
 )
 
 
+def vector_literal(values: Sequence[float]) -> str:
+    """Serialize a vector using pgvector's text input format for PostgREST."""
+
+    return "[" + ",".join(format(value, ".17g") for value in values) + "]"
+
+
 def _safe_provider_error(error: Exception) -> ChunkPersistenceError:
     if isinstance(error, (httpx.TimeoutException, TimeoutError)) or "timeout" in type(error).__name__.lower():
         return ChunkProviderTimeout()
@@ -81,13 +87,30 @@ def _rows(response: Any) -> list[Mapping[str, Any]]:
 
 
 def _one_row(response: Any) -> Mapping[str, Any] | None:
+    data = _response_data(response)
+    if isinstance(data, Mapping):
+        return data
     rows = _rows(response)
     return rows[0] if rows else None
 
 
+def _embedding_values(value: Any) -> list[float] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not (text.startswith("[") and text.endswith("]")):
+            raise ChunkProviderUnavailable()
+        text = text[1:-1].strip()
+        return [] if not text else [float(item.strip()) for item in text.split(",")]
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray, str)):
+        return [float(item) for item in value]
+    raise ChunkProviderUnavailable()
+
+
 def _record(row: Mapping[str, Any], owner: DocumentOwner, *, dimension: int) -> DocumentChunkRecord:
     try:
-        vector_values = row.get("embedding")
+        vector_values = _embedding_values(row.get("embedding"))
         vector = (
             EmbeddingVector(values=[float(value) for value in vector_values], dimension=dimension)
             if vector_values is not None
@@ -366,7 +389,13 @@ class SupabaseDocumentChunkRepository(DocumentChunkRepository):
         try:
             response = (
                 client.table("document_chunks")
-                .update({"embedding_model": model, "embedding_dimension": embedding.dimension, "embedding": embedding.values})
+                .update(
+                    {
+                        "embedding_model": model,
+                        "embedding_dimension": embedding.dimension,
+                        "embedding": vector_literal(embedding.values),
+                    }
+                )
                 .eq("id", str(chunk_id))
                 .eq("owner_id", str(owner.principal_id))
                 .select(_CHUNK_COLUMNS)

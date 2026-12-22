@@ -20,7 +20,7 @@ from packages.domain.retrieval import (
     VectorSearchResult,
 )
 
-from .document_chunk_repository import _build_supabase_chunk_client
+from .document_chunk_repository import _build_supabase_chunk_client, vector_literal
 
 
 RetrievalClientBuilder = Callable[[str], Any]
@@ -115,7 +115,7 @@ class SupabaseRetrievalRepository:
             response = client.rpc(
                 "match_document_chunks",
                 {
-                    "query_embedding": query_vector.values,
+                    "query_embedding": vector_literal(query_vector.values),
                     "match_owner_id": str(owner.principal_id),
                     "match_count": request.top_k,
                     "match_document_ids": [str(value) for value in request.filters.document_ids],

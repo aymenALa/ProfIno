@@ -85,7 +85,7 @@ def test_document_chunks_migration_has_indexes_and_updated_at_trigger() -> None:
         "document_chunks_content_hash_idx",
         "document_chunks_source_page_idx",
         "document_chunks_embedding_cosine_idx",
-        "using hnsw (embedding vector_cosine_ops)",
+        "using hnsw (embedding extensions.vector_cosine_ops)",
     ):
         assert index in sql
     assert "create or replace function public.set_document_chunks_updated_at()" in sql

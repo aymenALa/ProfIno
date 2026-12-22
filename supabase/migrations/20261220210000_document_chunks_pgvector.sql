@@ -89,7 +89,7 @@ create index if not exists document_chunks_source_page_idx
   where page_number is not null;
 
 create index if not exists document_chunks_embedding_cosine_idx
-  on public.document_chunks using hnsw (embedding vector_cosine_ops)
+  on public.document_chunks using hnsw (embedding extensions.vector_cosine_ops)
   where embedding is not null;
 
 create or replace function public.set_document_chunks_updated_at()

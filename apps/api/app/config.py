@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     chunk_min_size: int = Field(default=1, gt=0)
 
     storage_bucket: str = "profino-local"
-    storage_max_file_size_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
+    storage_max_file_size_bytes: int = Field(default=100 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
 
     llm_provider: str = "disabled"
     llm_model: str = "not-configured"
