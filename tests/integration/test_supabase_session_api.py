@@ -197,6 +197,31 @@ def test_supabase_delete_signs_out_locally_clears_cookies_and_is_idempotent(supa
     assert all("Max-Age=0" in value for value in first.headers.get_list("set-cookie"))
 
 
+def test_supabase_sign_out_is_isolated_between_independent_clients(supabase_context) -> None:
+    _, gateway = supabase_context
+    with TestClient(app, base_url="http://testserver") as client_a, TestClient(
+        app, base_url="http://testserver"
+    ) as client_b:
+        assert client_a.post("/api/v1/sessions/anonymous").status_code == 201
+        assert client_b.post("/api/v1/sessions/anonymous").status_code == 201
+        assert client_a.get("/api/v1/sessions/current").status_code == 200
+        assert client_b.get("/api/v1/sessions/current").status_code == 200
+
+        signed_out_a = client_a.delete("/api/v1/sessions/current")
+        assert signed_out_a.status_code == 200
+        assert client_a.get("/api/v1/sessions/current").status_code == 401
+        assert client_b.get("/api/v1/sessions/current").status_code == 200
+
+        signed_out_b = client_b.delete("/api/v1/sessions/current")
+        assert signed_out_b.status_code == 200
+        assert client_b.delete("/api/v1/sessions/current").status_code == 200
+        assert gateway.sign_out_calls == 2
+        assert "access-token-secret" not in signed_out_a.text
+        assert "refresh-token-secret" not in signed_out_a.text
+        assert "access-token-secret" not in signed_out_b.text
+        assert "refresh-token-secret" not in signed_out_b.text
+
+
 def test_permanent_user_metadata_is_not_mislabeled_as_anonymous(supabase_context) -> None:
     client, gateway = supabase_context
     gateway.identity = AuthIdentity(

@@ -179,19 +179,64 @@ class HybridRetriever(Protocol):
 _TOKEN_PATTERN = re.compile(r"[\w]+", re.UNICODE)
 _KEYWORD_STOPWORDS = frozenset(
     {
-        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how",
-        "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was",
-        "what", "when", "where", "which", "who", "why", "with",
+        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "could",
+        "did", "do", "does", "for", "from", "how", "in", "is", "it", "its", "of",
+        "on", "or", "that", "the", "this", "to", "was", "were", "what", "when",
+        "where", "which", "who", "why", "with",
     }
 )
 
 
+def _canonical_keyword_token(token: str) -> str:
+    """Apply conservative normalization shared by local and hosted keyword search."""
+
+    normalized = token.casefold()
+    if len(normalized) > 4 and normalized.endswith("ies"):
+        return normalized[:-3] + "y"
+    if len(normalized) > 3 and normalized.endswith("s") and not normalized.endswith("ss"):
+        return normalized[:-1]
+    return normalized
+
+
+def _keyword_terms(value: str) -> tuple[str, ...]:
+    terms: list[str] = []
+    seen: set[str] = set()
+    for token in _TOKEN_PATTERN.findall(value):
+        raw = token.casefold()
+        if raw in _KEYWORD_STOPWORDS:
+            continue
+        normalized = _canonical_keyword_token(raw)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            terms.append(normalized)
+    return tuple(terms)
+
+
+def normalize_keyword_query(value: str) -> str:
+    """Build a safe OR query for the existing simple-configured hosted RPC.
+
+    The input is reduced to alphanumeric Unicode tokens, so user-supplied
+    tsquery operators and punctuation cannot alter the RPC expression. Original
+    and conservatively normalized forms are included for hosted content indexed
+    with the simple text-search configuration.
+    """
+
+    variants: list[str] = []
+    seen: set[str] = set()
+    for token in _TOKEN_PATTERN.findall(value):
+        raw = token.casefold()
+        if raw in _KEYWORD_STOPWORDS:
+            continue
+        normalized = _canonical_keyword_token(raw)
+        for variant in (raw, normalized):
+            if variant and variant not in seen:
+                seen.add(variant)
+                variants.append(variant)
+    return " OR ".join(variants)
+
+
 def _tokens(value: str) -> set[str]:
-    return {
-        token.casefold()
-        for token in _TOKEN_PATTERN.findall(value)
-        if token.casefold() not in _KEYWORD_STOPWORDS
-    }
+    return set(_keyword_terms(value))
 
 
 def _provenance(record: DocumentChunkRecord) -> RetrievalProvenance:
@@ -235,6 +280,83 @@ def _matches_filters(record: DocumentChunkRecord, filters: RetrievalFilters) -> 
     return True
 
 
+def hybrid_retrieve(
+    retriever: Retriever,
+    request: RetrievalRequest,
+    *,
+    owner: DocumentOwner,
+    query_vector: EmbeddingVector | None = None,
+    access_token: str | None = None,
+) -> HybridRetrievalResponse:
+    """Run deterministic keyword/vector retrieval and fusion over any ``Retriever``."""
+
+    if request.mode in {RetrievalSearchMode.VECTOR, RetrievalSearchMode.HYBRID} and query_vector is None:
+        raise RetrievalInvalidRequest("a query vector is required for vector retrieval")
+    keywords = (
+        retriever.keyword_search(request, owner=owner, access_token=access_token)
+        if request.mode in {RetrievalSearchMode.KEYWORD, RetrievalSearchMode.HYBRID}
+        else []
+    )
+    vectors = (
+        retriever.vector_search(request, owner=owner, query_vector=query_vector, access_token=access_token)
+        if request.mode in {RetrievalSearchMode.VECTOR, RetrievalSearchMode.HYBRID}
+        else []
+    )
+    keyword_by_id = {item.provenance.chunk_id: item for item in keywords}
+    vector_by_id = {item.provenance.chunk_id: item for item in vectors}
+    ids = set(keyword_by_id) | set(vector_by_id)
+    weight_total = (request.keyword_weight if keywords else 0) + (request.vector_weight if vectors else 0)
+    fused: list[FusedRetrievalResult] = []
+    for chunk_id in ids:
+        keyword = keyword_by_id.get(chunk_id)
+        vector = vector_by_id.get(chunk_id)
+        provenance = keyword.provenance if keyword else vector.provenance
+        final = (
+            (
+                (request.keyword_weight * (keyword.keyword_score if keyword else 0))
+                + (request.vector_weight * (vector.vector_score if vector else 0))
+            )
+            / weight_total
+            if weight_total
+            else 0
+        )
+        if final < request.min_score:
+            continue
+        fused.append(
+            FusedRetrievalResult(
+                content=(keyword or vector).content,
+                provenance=provenance,
+                keyword_score=keyword.keyword_score if keyword else None,
+                vector_score=vector.vector_score if vector else None,
+                final_score=final,
+                sources=tuple(
+                    mode
+                    for mode, present in ((RetrievalSearchMode.KEYWORD, keyword), (RetrievalSearchMode.VECTOR, vector))
+                    if present
+                ),
+            )
+        )
+    fused.sort(
+        key=lambda item: (
+            -item.final_score,
+            str(item.provenance.document_id),
+            item.provenance.ordinal,
+            str(item.provenance.chunk_id),
+        )
+    )
+    fused = fused[: request.top_k]
+    return HybridRetrievalResponse(
+        results=fused,
+        diagnostics=RetrievalDiagnostics(
+            request_id=request.request_id,
+            mode=request.mode,
+            keyword_count=len(keywords),
+            vector_count=len(vectors),
+            fused_count=len(fused),
+        ),
+    )
+
+
 class InMemoryHybridRetriever(Retriever, HybridRetriever):
     """Deterministic retrieval over caller-scoped chunk records; never uses a network."""
 
@@ -271,23 +393,10 @@ class InMemoryHybridRetriever(Retriever, HybridRetriever):
         return sorted(results, key=lambda item: (-item.vector_score, str(item.provenance.document_id), item.provenance.ordinal, str(item.provenance.chunk_id)))[: request.top_k]
 
     def retrieve(self, request: RetrievalRequest, *, owner: DocumentOwner, query_vector: EmbeddingVector | None = None, access_token: str | None = None) -> HybridRetrievalResponse:
-        if request.mode in {RetrievalSearchMode.VECTOR, RetrievalSearchMode.HYBRID} and query_vector is None:
-            raise RetrievalInvalidRequest("a query vector is required for vector retrieval")
-        keywords = self.keyword_search(request, owner=owner, access_token=access_token) if request.mode in {RetrievalSearchMode.KEYWORD, RetrievalSearchMode.HYBRID} else []
-        vectors = self.vector_search(request, owner=owner, query_vector=query_vector, access_token=access_token) if request.mode in {RetrievalSearchMode.VECTOR, RetrievalSearchMode.HYBRID} else []
-        keyword_by_id = {item.provenance.chunk_id: item for item in keywords}
-        vector_by_id = {item.provenance.chunk_id: item for item in vectors}
-        ids = set(keyword_by_id) | set(vector_by_id)
-        weight_total = (request.keyword_weight if keywords else 0) + (request.vector_weight if vectors else 0)
-        fused: list[FusedRetrievalResult] = []
-        for chunk_id in ids:
-            keyword = keyword_by_id.get(chunk_id)
-            vector = vector_by_id.get(chunk_id)
-            provenance = keyword.provenance if keyword else vector.provenance
-            final = ((request.keyword_weight * (keyword.keyword_score if keyword else 0)) + (request.vector_weight * (vector.vector_score if vector else 0))) / weight_total if weight_total else 0
-            if final < request.min_score:
-                continue
-            fused.append(FusedRetrievalResult(content=(keyword or vector).content, provenance=provenance, keyword_score=keyword.keyword_score if keyword else None, vector_score=vector.vector_score if vector else None, final_score=final, sources=tuple(mode for mode, present in ((RetrievalSearchMode.KEYWORD, keyword), (RetrievalSearchMode.VECTOR, vector)) if present)))
-        fused.sort(key=lambda item: (-item.final_score, str(item.provenance.document_id), item.provenance.ordinal, str(item.provenance.chunk_id)))
-        fused = fused[: request.top_k]
-        return HybridRetrievalResponse(results=fused, diagnostics=RetrievalDiagnostics(request_id=request.request_id, mode=request.mode, keyword_count=len(keywords), vector_count=len(vectors), fused_count=len(fused)))
+        return hybrid_retrieve(
+            self,
+            request,
+            owner=owner,
+            query_vector=query_vector,
+            access_token=access_token,
+        )

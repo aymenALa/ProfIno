@@ -9,6 +9,7 @@ import httpx
 from packages.domain.document import DocumentOwner
 from packages.domain.embedding import EmbeddingVector
 from packages.domain.retrieval import (
+    HybridRetrievalResponse,
     KeywordSearchResult,
     RetrievalError,
     RetrievalFilters,
@@ -18,6 +19,8 @@ from packages.domain.retrieval import (
     RetrievalRequest,
     RetrievalProvenance,
     VectorSearchResult,
+    hybrid_retrieve,
+    normalize_keyword_query,
 )
 
 from .document_chunk_repository import _build_supabase_chunk_client, vector_literal
@@ -86,12 +89,15 @@ class SupabaseRetrievalRepository:
             raise _safe_error(error) from None
 
     def keyword_search(self, request: RetrievalRequest, *, owner: DocumentOwner, access_token: str | None = None) -> list[KeywordSearchResult]:
+        normalized_query = normalize_keyword_query(request.query)
+        if not normalized_query:
+            return []
         client = self._client(access_token)
         try:
             response = client.rpc(
                 "search_document_chunks_keyword",
                 {
-                    "query_text": request.query,
+                    "query_text": normalized_query,
                     "match_owner_id": str(owner.principal_id),
                     "match_count": request.top_k,
                     "match_document_ids": [str(value) for value in request.filters.document_ids],
@@ -129,6 +135,22 @@ class SupabaseRetrievalRepository:
             raise
         except Exception as error:
             raise _safe_error(error) from None
+
+    def retrieve(
+        self,
+        request: RetrievalRequest,
+        *,
+        owner: DocumentOwner,
+        query_vector: EmbeddingVector | None = None,
+        access_token: str | None = None,
+    ) -> HybridRetrievalResponse:
+        return hybrid_retrieve(
+            self,
+            request,
+            owner=owner,
+            query_vector=query_vector,
+            access_token=access_token,
+        )
 
     @staticmethod
     def _apply_filters(query: Any, filters: RetrievalFilters) -> Any:

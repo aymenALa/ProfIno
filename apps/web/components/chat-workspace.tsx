@@ -1,9 +1,10 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { bootstrapAnonymousSession, type SessionState } from "../lib/session-client";
 import { sendRagTurn, safeRagErrorMessage, type RagCitation } from "../lib/rag-client";
+import { getConversation, isUnavailableConversationError, safeConversationErrorMessage } from "../lib/conversation-client";
 import type { DocumentLibraryItem } from "../lib/document-client";
 
 type ChatMessage = {
@@ -26,6 +27,34 @@ function newId(): string {
     : `message-${Date.now()}`;
 }
 
+const ACTIVE_CONVERSATION_KEY = "profino.active_conversation_id";
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function readStoredConversationId(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(ACTIVE_CONVERSATION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function clearStoredConversationId(): void {
+  try {
+    window.sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
+  } catch {
+    // Browser storage can be unavailable; the API remains the source of truth.
+  }
+}
+
+function storeConversationId(conversationId: string): void {
+  try {
+    window.sessionStorage.setItem(ACTIVE_CONVERSATION_KEY, conversationId);
+  } catch {
+    // Browser storage can be unavailable; the active in-memory state remains usable.
+  }
+}
+
 export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChange }: ChatWorkspaceProps) {
   const [session, setSession] = useState<SessionState | { status: "loading" }>({ status: "loading" });
   const [conversationId, setConversationId] = useState<string | undefined>();
@@ -34,6 +63,9 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [failedQuery, setFailedQuery] = useState<string | null>(null);
+  const [restoringConversation, setRestoringConversation] = useState(false);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const restoredConversationRef = useRef<string | null>(null);
 
   const loadSession = useCallback((force = false) => {
     setSession({ status: "loading" });
@@ -43,6 +75,56 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   useEffect(() => {
     loadSession();
   }, [loadSession]);
+
+  useEffect(() => {
+    if (session.status !== "active" || typeof window === "undefined") return;
+    const storedConversationId = readStoredConversationId();
+    if (!storedConversationId || !UUID_PATTERN.test(storedConversationId)) {
+      if (storedConversationId) clearStoredConversationId();
+      return;
+    }
+    if (restoredConversationRef.current === storedConversationId) return;
+    restoredConversationRef.current = storedConversationId;
+    setRestoringConversation(true);
+
+    let cancelled = false;
+    void getConversation(storedConversationId)
+      .then((history) => {
+        if (cancelled) return;
+        setRestoringConversation(false);
+        setConversationId(history.conversation.id);
+        setMessages(
+          history.messages
+            .filter((message): message is typeof message & { role: "user" | "assistant" } => message.role === "user" || message.role === "assistant")
+            .map((message) => ({
+              id: message.id,
+              role: message.role,
+              content: message.content,
+            })),
+        );
+        const validSelection = selectedDocumentIds.filter((id) =>
+          documents.some((document) => document.id === id && document.status === "ready"),
+        );
+        if (validSelection.length !== selectedDocumentIds.length) onSelectionChange(validSelection);
+      })
+      .catch((requestError) => {
+        if (cancelled) return;
+        setRestoringConversation(false);
+        if (isUnavailableConversationError(requestError)) {
+          clearStoredConversationId();
+          restoredConversationRef.current = null;
+          setConversationId(undefined);
+          setMessages([]);
+          return;
+        }
+        restoredConversationRef.current = null;
+        setError(safeConversationErrorMessage(requestError));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [documents, onSelectionChange, restoreAttempt, selectedDocumentIds, session.status]);
 
   const sessionLabel = useMemo(() => {
     if (session.status === "active") return "Anonymous session active";
@@ -77,15 +159,26 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
         top_k: 8,
       });
       setConversationId(response.conversation_id);
-      setMessages((current) => [
-        ...current,
-        {
+      restoredConversationRef.current = response.conversation_id;
+      if (typeof window !== "undefined") {
+        storeConversationId(response.conversation_id);
+      }
+      setMessages((current) => {
+        const next = [...current];
+        if (!addUserMessage) {
+          const last = next[next.length - 1];
+          if (last?.role === "user" && last.failed && last.content === normalized) {
+            next[next.length - 1] = { ...last, failed: false };
+          }
+        }
+        next.push({
           id: response.assistant_message_id,
           role: "assistant",
           content: response.answer.content,
           citations: response.answer.citations,
-        },
-      ]);
+        });
+        return next;
+      });
     } catch (requestError) {
       setError(safeRagErrorMessage(requestError));
       setFailedQuery(normalized);
@@ -105,6 +198,10 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   const startNewConversation = () => {
     if (sending) return;
     setConversationId(undefined);
+    if (typeof window !== "undefined") {
+      clearStoredConversationId();
+      restoredConversationRef.current = null;
+    }
     setMessages([]);
     setQuery("");
     setError(null);
@@ -123,7 +220,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           <button
             type="button"
             onClick={startNewConversation}
-            disabled={sending}
+            disabled={sending || restoringConversation}
             className="rounded-lg border border-cyan/30 px-3 py-2 text-sm text-cyan-100 transition hover:border-cyan/70 hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-40"
           >
             New conversation
@@ -141,6 +238,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           ) : (
             messages.map((message) => <MessageCard key={message.id} message={message} />)
           )}
+          {restoringConversation && <p className="text-sm text-cyan-200" role="status">Restoring your conversation…</p>}
           {sending && <p className="text-sm text-cyan-200" role="status">ProfIno is thinking…</p>}
         </div>
 
@@ -150,6 +248,19 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
             {failedQuery && (
               <button type="button" onClick={() => void send(failedQuery, false)} disabled={sending} className="rounded-md border border-rose-200/30 px-3 py-1.5 transition hover:bg-rose-200/10 disabled:opacity-40">
                 Retry
+              </button>
+            )}
+            {!failedQuery && readStoredConversationId() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setRestoreAttempt((attempt) => attempt + 1);
+                }}
+                disabled={restoringConversation}
+                className="rounded-md border border-rose-200/30 px-3 py-1.5 transition hover:bg-rose-200/10 disabled:opacity-40"
+              >
+                Retry loading
               </button>
             )}
           </div>
