@@ -122,6 +122,7 @@ def test_conversation_history_returns_ordered_safe_messages(chat_app: TestClient
     payload = response.json()
     assert payload["request_id"] == "history-read"
     assert payload["conversation"]["id"] == conversation_id
+    assert payload["conversation"]["title"] == "history request"
     assert [message["role"] for message in payload["messages"]] == ["user", "assistant"]
     assert "owner" not in response.text
     assert "access_token" not in response.text
@@ -134,6 +135,89 @@ def test_conversation_history_rejects_unknown_conversation(chat_app: TestClient)
 
     assert response.status_code == 404
     assert response.json()["detail"]["error_code"] == "CONVERSATION_NOT_FOUND"
+
+
+def test_conversation_list_is_owned_newest_first_bounded_and_safe(chat_app: TestClient) -> None:
+    _session(chat_app)
+    older = chat_app.post("/api/v1/conversations/turns", json={"message": "older conversation"}).json()
+    newer = chat_app.post("/api/v1/conversations/turns", json={"message": "newer conversation"}).json()
+
+    response = chat_app.get("/api/v1/conversations?limit=1", headers={"x-request-id": "conversation-list"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["request_id"] == "conversation-list"
+    assert payload["limit"] == 1
+    assert len(payload["conversations"]) == 1
+    assert payload["conversations"][0]["id"] == newer["conversation_id"]
+    assert payload["conversations"][0]["title"] == "newer conversation"
+    assert set(payload["conversations"][0]) == {"id", "title", "status", "created_at", "updated_at", "expires_at"}
+    assert older["conversation_id"] not in response.text
+    assert "owner" not in response.text
+    assert "metadata" not in response.text
+    assert "access_token" not in response.text
+    assert "profino_session" not in response.text
+
+
+def test_conversation_list_is_empty_for_another_anonymous_session(chat_app: TestClient) -> None:
+    _session(chat_app)
+    created = chat_app.post("/api/v1/conversations/turns", json={"message": "owner A"}).json()
+    chat_app.cookies.clear()
+    _session(chat_app)
+
+    response = chat_app.get("/api/v1/conversations")
+
+    assert response.status_code == 200
+    assert response.json()["conversations"] == []
+    assert created["conversation_id"] not in response.text
+
+
+def test_conversation_list_rejects_invalid_limit(chat_app: TestClient) -> None:
+    _session(chat_app)
+    response = chat_app.get("/api/v1/conversations?limit=51")
+    assert response.status_code == 422
+
+
+def test_conversation_rename_persists_in_history_and_list_safely(chat_app: TestClient) -> None:
+    _session(chat_app)
+    created = chat_app.post("/api/v1/conversations/turns", json={"message": "automatic title"}).json()
+    conversation_id = created["conversation_id"]
+
+    renamed = chat_app.patch(
+        f"/api/v1/conversations/{conversation_id}",
+        json={"title": "  My\n  research  "},
+        headers={"x-request-id": "rename-request"},
+    )
+
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "My research"
+    assert renamed.json()["id"] == conversation_id
+    history = chat_app.get(f"/api/v1/conversations/{conversation_id}").json()
+    listed = chat_app.get("/api/v1/conversations").json()
+    assert history["conversation"]["title"] == "My research"
+    assert next(item for item in listed["conversations"] if item["id"] == conversation_id)["title"] == "My research"
+    assert "owner" not in renamed.text
+    assert "access_token" not in renamed.text
+    assert "profino_session" not in renamed.text
+
+
+@pytest.mark.parametrize("payload", [{"title": "   "}, {"title": "x" * 81}, {"title": "valid", "owner_id": "secret"}])
+def test_conversation_rename_rejects_invalid_or_undeclared_fields(chat_app: TestClient, payload: dict[str, str]) -> None:
+    _session(chat_app)
+    conversation_id = chat_app.post("/api/v1/conversations/turns", json={"message": "rename validation"}).json()["conversation_id"]
+    response = chat_app.patch(f"/api/v1/conversations/{conversation_id}", json=payload)
+    assert response.status_code == 422
+    assert "secret" not in response.text
+
+
+def test_conversation_rename_rejects_cross_session_owner(chat_app: TestClient) -> None:
+    _session(chat_app)
+    conversation_id = chat_app.post("/api/v1/conversations/turns", json={"message": "owner A"}).json()["conversation_id"]
+    chat_app.cookies.clear()
+    _session(chat_app)
+    response = chat_app.patch(f"/api/v1/conversations/{conversation_id}", json={"title": "owner B"})
+    assert response.status_code == 403
+    assert response.json()["detail"]["error_code"] == "CONVERSATION_OWNERSHIP_DENIED"
 
 
 def test_delete_conversation_removes_owned_history_and_propagates_request_id(chat_app: TestClient) -> None:

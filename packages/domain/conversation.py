@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import StrEnum
+import re
 from typing import Protocol
+import unicodedata
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -28,6 +30,32 @@ from .quota import (
 
 
 UTC = timezone.utc
+CONVERSATION_TITLE_MAX_LENGTH = 80
+DEFAULT_CONVERSATION_TITLE = "New conversation"
+
+
+def derive_conversation_title(message: str | None) -> str:
+    """Create a deterministic display label without calling an AI provider."""
+    if not message:
+        return DEFAULT_CONVERSATION_TITLE
+    try:
+        normalized = normalize_conversation_title(message)
+    except ValueError:
+        return DEFAULT_CONVERSATION_TITLE
+    return normalized[:CONVERSATION_TITLE_MAX_LENGTH].rstrip()
+
+
+def normalize_conversation_title(title: str) -> str:
+    normalized = unicodedata.normalize("NFKC", title)
+    normalized = "".join(character for character in normalized if unicodedata.category(character) != "Cc")
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    if not normalized:
+        raise ValueError("Conversation title must contain non-whitespace characters.")
+    return normalized
+
+
+def conversation_display_title(conversation: ConversationRecord) -> str:
+    return derive_conversation_title(conversation.title)
 
 
 class ConversationStatus(StrEnum):
@@ -204,6 +232,12 @@ class InvalidChatMessage(ConversationError):
     message = "The chat message is invalid."
 
 
+class InvalidConversationTitle(ConversationError):
+    status_code = 422
+    error_code = "CONVERSATION_TITLE_INVALID"
+    message = "The conversation title is invalid."
+
+
 class ChatQuotaExceeded(ConversationError):
     status_code = 429
     error_code = "CHAT_QUOTA_EXCEEDED"
@@ -236,6 +270,23 @@ class ConversationRepository(Protocol):
         owner: ConversationOwner,
         access_token: str | None = None,
     ) -> ConversationRecord | None: ...
+
+    def list_owned(
+        self,
+        owner: ConversationOwner,
+        *,
+        limit: int,
+        access_token: str | None = None,
+    ) -> list[ConversationRecord]: ...
+
+    def update_title(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        title: str,
+        access_token: str | None = None,
+    ) -> ConversationRecord: ...
 
     def delete(
         self,
@@ -302,6 +353,39 @@ class InMemoryConversationRepository:
         access_token: str | None = None,
     ) -> ConversationRecord | None:
         return self._conversations.get(conversation_id)
+
+    def list_owned(
+        self,
+        owner: ConversationOwner,
+        *,
+        limit: int,
+        access_token: str | None = None,
+    ) -> list[ConversationRecord]:
+        now = datetime.now(UTC)
+        owned = [
+            conversation
+            for conversation in self._conversations.values()
+            if conversation.owner.matches(owner)
+            and (conversation.expires_at is None or conversation.expires_at > now)
+        ]
+        return sorted(owned, key=lambda conversation: (conversation.updated_at, conversation.created_at, conversation.id), reverse=True)[:limit]
+
+    def update_title(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        title: str,
+        access_token: str | None = None,
+    ) -> ConversationRecord:
+        record = self._conversations.get(conversation_id)
+        if record is None:
+            raise ConversationNotFound()
+        if not record.owner.matches(owner):
+            raise ConversationOwnershipDenied()
+        updated = record.model_copy(update={"title": title, "updated_at": datetime.now(UTC)})
+        self._conversations[conversation_id] = updated
+        return updated
 
     def delete(
         self,
@@ -383,7 +467,12 @@ class ChatTurnService:
         except (RequestQuotaExceeded, TokenQuotaExceeded, QuotaError) as error:
             raise ChatQuotaExceeded() from error
 
-        conversation = self._load_or_create(request.conversation_id, owner, access_token=access_token)
+        conversation = self._load_or_create(
+            request.conversation_id,
+            owner,
+            title_source=request.message,
+            access_token=access_token,
+        )
         llm_request = LLMCompletionRequest(
             model=LLMModelIdentifier(provider=self._provider, model=self._model),
             messages=[LLMMessage(role=LLMMessageRole.USER, content=request.message)],
@@ -490,6 +579,38 @@ class ChatTurnService:
             request_id=request_id,
         )
 
+    def list_conversations(
+        self,
+        *,
+        owner: ConversationOwner,
+        limit: int,
+        request_id: str,
+        access_token: str | None = None,
+    ) -> list[ConversationRecord]:
+        return self._conversations.list_owned(owner, limit=limit, access_token=access_token)
+
+    def rename_conversation(
+        self,
+        *,
+        owner: ConversationOwner,
+        conversation_id: UUID,
+        title: str,
+        request_id: str,
+        access_token: str | None = None,
+    ) -> ConversationRecord:
+        try:
+            normalized = normalize_conversation_title(title)
+        except ValueError:
+            raise InvalidConversationTitle() from None
+        if len(normalized) > CONVERSATION_TITLE_MAX_LENGTH:
+            raise InvalidConversationTitle()
+        return self._conversations.update_title(
+            conversation_id,
+            owner=owner,
+            title=normalized,
+            access_token=access_token,
+        )
+
     def delete(
         self,
         *,
@@ -519,10 +640,15 @@ class ChatTurnService:
         conversation_id: UUID | None,
         owner: ConversationOwner,
         *,
+        title_source: str,
         access_token: str | None = None,
     ) -> ConversationRecord:
         if conversation_id is None:
-            return self._conversations.create(owner, access_token=access_token)
+            return self._conversations.create(
+                owner,
+                title=derive_conversation_title(title_source),
+                access_token=access_token,
+            )
         conversation = self._conversations.get(
             conversation_id,
             owner=owner,

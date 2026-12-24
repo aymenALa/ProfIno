@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,6 +14,7 @@ from packages.db.conversation_repository import (
 from packages.domain.conversation import (
     ConversationMessageRole,
     ConversationOwner,
+    InMemoryConversationRepository,
     MessagePersistenceFailed,
     MessageRecord,
     MessageStatus,
@@ -51,15 +52,24 @@ class FakeQuery:
         self.rows = rows
         self.failure = failure
         self.payload = None
+        self.inserted = False
+        self.updated = False
         self.filters: dict[str, str] = {}
         self.deleted = False
+        self.many = table == "messages"
 
     def insert(self, payload):
         self.payload = payload
+        self.inserted = True
         return self
 
     def delete(self):
         self.deleted = True
+        return self
+
+    def update(self, payload):
+        self.payload = payload
+        self.updated = True
         return self
 
     def select(self, columns: str):
@@ -76,12 +86,16 @@ class FakeQuery:
         return self
 
     def order(self, name: str, desc: bool = False):
+        self.many = True
+        return self
+
+    def limit(self, value: int):
         return self
 
     def execute(self):
         if self.failure:
             raise self.failure
-        if self.payload is not None:
+        if self.inserted and self.payload is not None:
             row = {
                 **self.payload,
                 "id": str(uuid4()),
@@ -97,12 +111,16 @@ class FakeQuery:
             for row in self.rows
             if all(str(row.get(name)) == value for name, value in self.filters.items())
         ]
+        if self.updated:
+            for row in selected:
+                row.update(self.payload or {})
+            return FakeResponse(selected[0] if selected else None)
         if self.deleted:
             for row in selected:
                 self.rows.remove(row)
         if self.deleted:
             return FakeResponse(selected)
-        return FakeResponse(selected if self.table_name == "messages" else (selected[0] if selected else None))
+        return FakeResponse(selected if self.many else (selected[0] if selected else None))
 
 
 class FakeClient:
@@ -201,6 +219,60 @@ def test_supabase_delete_is_caller_scoped_and_uses_database_cascade() -> None:
 
     assert tables["conversations"] == []
     assert tokens == ["caller-access-token"]
+
+
+def test_supabase_list_owned_is_bounded_and_caller_scoped() -> None:
+    conversation_id = str(uuid4())
+    tables: dict[str, list[dict]] = {
+        "conversations": [{
+            "id": conversation_id, "owner_id": str(OWNER), "title": "hidden",
+            "status": "active", "created_at": NOW.isoformat(), "updated_at": NOW.isoformat(),
+            "expires_at": None, "metadata": {"private": "value"},
+        }],
+    }
+    tokens: list[str] = []
+    repository = SupabaseConversationRepository(
+        settings(), client_builder=client_builder(tables, tokens)
+    )
+
+    listed = repository.list_owned(owner(), limit=1, access_token="caller-access-token")
+
+    assert [str(item.id) for item in listed] == [conversation_id]
+    assert tokens == ["caller-access-token"]
+    assert "owner_id" not in listed[0].model_dump_json()
+    assert "private" in listed[0].model_dump_json()
+
+
+def test_memory_list_owned_omits_expired_conversations() -> None:
+    repository = InMemoryConversationRepository()
+    expired = repository.create(owner(), expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+    active = repository.create(owner())
+
+    listed = repository.list_owned(owner(), limit=50)
+
+    assert expired.id not in {item.id for item in listed}
+    assert active.id in {item.id for item in listed}
+
+
+def test_supabase_update_title_is_caller_scoped() -> None:
+    conversation_id = str(uuid4())
+    tables: dict[str, list[dict]] = {
+        "conversations": [{
+            "id": conversation_id, "owner_id": str(OWNER), "title": "automatic",
+            "status": "active", "created_at": NOW.isoformat(), "updated_at": NOW.isoformat(),
+            "expires_at": None, "metadata": {},
+        }],
+    }
+    tokens: list[str] = []
+    repository = SupabaseConversationRepository(settings(), client_builder=client_builder(tables, tokens))
+
+    renamed = repository.update_title(
+        UUID(conversation_id), owner=owner(), title="custom", access_token="caller-access-token"
+    )
+
+    assert renamed.title == "custom"
+    assert tokens == ["caller-access-token"]
+    assert "owner_id" not in renamed.model_dump_json()
 
 
 def test_supabase_message_failure_is_safe_and_requires_caller_token() -> None:

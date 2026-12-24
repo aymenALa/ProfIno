@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from packages.domain.conversation import normalize_conversation_title
+
 
 UuidString = Annotated[
     str,
@@ -270,6 +272,33 @@ class ConversationMessageResponse(ContractModel):
 class ConversationHistoryResponse(ContractModel):
     conversation: ConversationMetadataResponse
     messages: list[ConversationMessageResponse]
+    request_id: RequestId
+
+
+class ConversationRenameRequest(ContractModel):
+    title: str = Field(min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        normalized = normalize_conversation_title(value)
+        if len(normalized) > 80:
+            raise ValueError("title exceeds the maximum length")
+        return normalized
+
+
+class ConversationListItem(ContractModel):
+    id: UuidString
+    title: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    status: Literal["active", "archived"]
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime | None = None
+
+
+class ConversationListResponse(ContractModel):
+    conversations: list[ConversationListItem]
+    limit: int = Field(ge=1, le=50)
     request_id: RequestId
 
 

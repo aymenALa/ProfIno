@@ -505,6 +505,37 @@
         "request_id": { "$ref": "#/$defs/RequestId" }
       }
     },
+    "ConversationRenameRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 }
+      }
+    },
+    "ConversationListItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "status", "created_at", "updated_at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "$ref": "#/$defs/ConversationStatus" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "ConversationListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversations", "limit", "request_id"],
+      "properties": {
+        "conversations": { "type": "array", "items": { "$ref": "#/$defs/ConversationListItem" } },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
     "ConversationDeletionResponse": {
       "type": "object",
       "additionalProperties": false,

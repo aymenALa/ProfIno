@@ -75,4 +75,5 @@ export const api = {
         : { body: typeof FormData !== "undefined" && body instanceof FormData ? body : JSON.stringify(body) }),
     }),
   delete: <T>(path: string) => apiRequest<T>(path, { method: "DELETE" }),
+  patch: <T>(path: string, body: unknown) => apiRequest<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
 };

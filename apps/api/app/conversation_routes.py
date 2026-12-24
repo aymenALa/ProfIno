@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from packages.domain.conversation import (
     ChatTurnRequest,
@@ -11,13 +11,17 @@ from packages.domain.conversation import (
     ConversationError,
     ConversationOwner,
     ConversationDeletionResponse,
+    conversation_display_title,
 )
 
 from .contracts import (
     ConversationDeletionResponse as ConversationDeletionContract,
     ConversationHistoryResponse as ConversationHistoryContract,
+    ConversationListItem,
+    ConversationListResponse as ConversationListContract,
     ConversationMetadataResponse,
     ConversationMessageResponse,
+    ConversationRenameRequest,
     ErrorResponse,
 )
 from .request_identity import (
@@ -50,6 +54,35 @@ def _owner_from_identity(identity: RequestIdentityContext) -> ConversationOwner:
         principal_id=identity.principal_id,
         session_id=identity.session_id,
     )
+
+
+@router.get("/api/v1/conversations", response_model=ConversationListContract)
+def list_conversations(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=50),
+    identity: RequestIdentityContext = Depends(get_request_identity),
+    service: ChatTurnService = Depends(get_chat_turn_service),
+) -> ConversationListContract:
+    try:
+        conversations = service.list_conversations(
+            owner=_owner_from_identity(identity),
+            limit=limit,
+            request_id=getattr(request.state, "request_id", "unknown"),
+            access_token=get_request_identity_access_token(request),
+        )
+        return ConversationListContract(
+            conversations=[
+                ConversationListItem.model_validate({
+                    **conversation.model_dump(mode="json", exclude={"owner", "title", "metadata"}),
+                    "title": conversation_display_title(conversation),
+                })
+                for conversation in conversations
+            ],
+            limit=limit,
+            request_id=getattr(request.state, "request_id", "unknown"),
+        )
+    except ConversationError as error:
+        raise _error(request, error) from None
 
 
 @router.post("/api/v1/conversations/turns", response_model=ChatTurnResponse, status_code=201)
@@ -85,9 +118,10 @@ def get_conversation_history(
             access_token=get_request_identity_access_token(request),
         )
         return ConversationHistoryContract(
-            conversation=ConversationMetadataResponse.model_validate(
-                history.conversation.model_dump(mode="json", exclude={"owner"})
-            ),
+            conversation=ConversationMetadataResponse.model_validate({
+                **history.conversation.model_dump(mode="json", exclude={"owner"}),
+                "title": conversation_display_title(history.conversation),
+            }),
             messages=[
                 ConversationMessageResponse.model_validate(
                     message.model_dump(mode="json", exclude={"owner", "usage"})
@@ -96,6 +130,30 @@ def get_conversation_history(
             ],
             request_id=history.request_id,
         )
+    except ConversationError as error:
+        raise _error(request, error) from None
+
+
+@router.patch("/api/v1/conversations/{conversation_id}", response_model=ConversationMetadataResponse)
+def rename_conversation(
+    conversation_id: UUID,
+    payload: ConversationRenameRequest,
+    request: Request,
+    identity: RequestIdentityContext = Depends(get_request_identity),
+    service: ChatTurnService = Depends(get_chat_turn_service),
+) -> ConversationMetadataResponse:
+    try:
+        conversation = service.rename_conversation(
+            owner=_owner_from_identity(identity),
+            conversation_id=conversation_id,
+            title=payload.title,
+            request_id=getattr(request.state, "request_id", "unknown"),
+            access_token=get_request_identity_access_token(request),
+        )
+        return ConversationMetadataResponse.model_validate({
+            **conversation.model_dump(mode="json", exclude={"owner", "metadata"}),
+            "title": conversation_display_title(conversation),
+        })
     except ConversationError as error:
         raise _error(request, error) from None
 

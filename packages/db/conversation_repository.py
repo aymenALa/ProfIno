@@ -211,6 +211,63 @@ class SupabaseConversationRepository(ConversationRepository):
         except Exception as exc:
             raise _provider_error(exc, message="The conversation could not be read.") from None
 
+    def list_owned(
+        self,
+        owner: ConversationOwner,
+        *,
+        limit: int,
+        access_token: str | None = None,
+    ) -> list[ConversationRecord]:
+        client = self._client(access_token)
+        try:
+            response = (
+                client.table("conversations")
+                .select(_CONVERSATION_COLUMNS)
+                .eq("owner_id", str(owner.principal_id))
+                .order("updated_at", desc=True)
+                .order("created_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+            now = datetime.now().astimezone()
+            conversations = [_conversation_from_row(row, owner) for row in _many_rows(response)]
+            return [
+                conversation
+                for conversation in conversations
+                if conversation.expires_at is None or conversation.expires_at > now
+            ]
+        except (PersistenceProviderTimeout, PersistenceProviderUnavailable):
+            raise
+        except Exception as exc:
+            raise _provider_error(exc, message="The conversation list could not be read.") from None
+
+    def update_title(
+        self,
+        conversation_id: UUID,
+        *,
+        owner: ConversationOwner,
+        title: str,
+        access_token: str | None = None,
+    ) -> ConversationRecord:
+        client = self._client(access_token)
+        try:
+            row = _one_row(
+                client.table("conversations")
+                .update({"title": title})
+                .eq("id", str(conversation_id))
+                .eq("owner_id", str(owner.principal_id))
+                .select(_CONVERSATION_COLUMNS)
+                .single()
+                .execute()
+            )
+            if row is None:
+                raise ConversationNotFound()
+            return _conversation_from_row(row, owner)
+        except (ConversationNotFound, PersistenceProviderTimeout, PersistenceProviderUnavailable):
+            raise
+        except Exception as exc:
+            raise _provider_error(exc, message="The conversation could not be renamed.") from None
+
     def delete(
         self,
         conversation_id: UUID,

@@ -4,7 +4,18 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 
 import { bootstrapAnonymousSession, type SessionState } from "../lib/session-client";
 import { sendRagTurn, safeRagErrorMessage, type RagCitation } from "../lib/rag-client";
-import { getConversation, isUnavailableConversationError, safeConversationErrorMessage } from "../lib/conversation-client";
+import {
+  getConversation,
+  deleteConversation,
+  isUnavailableConversationError,
+  listConversations,
+  renameConversation,
+  safeConversationDeleteErrorMessage,
+  safeConversationRenameErrorMessage,
+  safeConversationErrorMessage,
+  conversationMatchesSearch,
+  type ConversationListItem,
+} from "../lib/conversation-client";
 import type { DocumentLibraryItem } from "../lib/document-client";
 
 type ChatMessage = {
@@ -65,7 +76,23 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   const [failedQuery, setFailedQuery] = useState<string | null>(null);
   const [restoringConversation, setRestoringConversation] = useState(false);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const [conversationList, setConversationList] = useState<ConversationListItem[]>([]);
+  const [loadingConversationList, setLoadingConversationList] = useState(false);
+  const [conversationListError, setConversationListError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingConversationId, setDeletingConversationId] = useState<string | null>(null);
+  const [editingConversationId, setEditingConversationId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+  const [renamingConversationId, setRenamingConversationId] = useState<string | null>(null);
+  const [conversationSearch, setConversationSearch] = useState("");
   const restoredConversationRef = useRef<string | null>(null);
+
+  const filteredConversationList = useMemo(
+    () => conversationList.filter((conversation) => (
+      conversation.id === conversationId || conversationMatchesSearch(conversation, conversationSearch)
+    )),
+    [conversationId, conversationList, conversationSearch],
+  );
 
   const loadSession = useCallback((force = false) => {
     setSession({ status: "loading" });
@@ -75,6 +102,23 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   useEffect(() => {
     loadSession();
   }, [loadSession]);
+
+  const refreshConversationList = useCallback(async () => {
+    setLoadingConversationList(true);
+    setConversationListError(null);
+    try {
+      const response = await listConversations();
+      setConversationList(response.conversations);
+    } catch (requestError) {
+      setConversationListError(safeConversationErrorMessage(requestError));
+    } finally {
+      setLoadingConversationList(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (session.status === "active") void refreshConversationList();
+  }, [refreshConversationList, session.status]);
 
   useEffect(() => {
     if (session.status !== "active" || typeof window === "undefined") return;
@@ -163,6 +207,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
       if (typeof window !== "undefined") {
         storeConversationId(response.conversation_id);
       }
+      void refreshConversationList();
       setMessages((current) => {
         const next = [...current];
         if (!addUserMessage) {
@@ -207,6 +252,117 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
     setError(null);
     setFailedQuery(null);
     onSelectionChange([]);
+  };
+
+  const openConversation = async (id: string) => {
+    if (sending || restoringConversation) return;
+    setRestoringConversation(true);
+    setError(null);
+    try {
+      const history = await getConversation(id);
+      setConversationId(history.conversation.id);
+      restoredConversationRef.current = history.conversation.id;
+      storeConversationId(history.conversation.id);
+      setMessages(
+        history.messages
+          .filter((message): message is typeof message & { role: "user" | "assistant" } => message.role === "user" || message.role === "assistant")
+          .map((message) => ({ id: message.id, role: message.role, content: message.content })),
+      );
+      const validSelection = selectedDocumentIds.filter((selectedId) =>
+        documents.some((document) => document.id === selectedId && document.status === "ready"),
+      );
+      if (validSelection.length !== selectedDocumentIds.length) onSelectionChange(validSelection);
+    } catch (requestError) {
+      if (isUnavailableConversationError(requestError)) {
+        clearStoredConversationId();
+        restoredConversationRef.current = null;
+        setConversationId(undefined);
+        setMessages([]);
+        setConversationList((current) => current.filter((conversation) => conversation.id !== id));
+      }
+      setError(safeConversationErrorMessage(requestError));
+    } finally {
+      setRestoringConversation(false);
+    }
+  };
+
+  const removeConversation = async (id: string) => {
+    if (sending || restoringConversation || deletingConversationId) return;
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
+
+    setDeletingConversationId(id);
+    setConversationListError(null);
+    try {
+      await deleteConversation(id);
+      setConversationList((current) => current.filter((conversation) => conversation.id !== id));
+      setConfirmDeleteId(null);
+      if (conversationId === id) {
+        setConversationId(undefined);
+        restoredConversationRef.current = null;
+        clearStoredConversationId();
+        setMessages([]);
+        setQuery("");
+        setError(null);
+        setFailedQuery(null);
+        onSelectionChange([]);
+      }
+    } catch (requestError) {
+      if (isUnavailableConversationError(requestError)) {
+        setConversationList((current) => current.filter((conversation) => conversation.id !== id));
+        setConfirmDeleteId(null);
+        if (conversationId === id) {
+          setConversationId(undefined);
+          restoredConversationRef.current = null;
+          clearStoredConversationId();
+          setMessages([]);
+          setQuery("");
+          setError(null);
+          setFailedQuery(null);
+          onSelectionChange([]);
+        }
+      } else {
+        setConversationListError(safeConversationDeleteErrorMessage(requestError));
+      }
+    } finally {
+      setDeletingConversationId(null);
+    }
+  };
+
+  const saveConversationTitle = async (id: string) => {
+    if (renamingConversationId) return;
+    setRenamingConversationId(id);
+    setConversationListError(null);
+    try {
+      const updated = await renameConversation(id, editingTitle);
+      setConversationList((current) => current.map((conversation) => (
+        conversation.id === id ? { ...conversation, title: updated.title || "New conversation", updated_at: updated.updated_at } : conversation
+      )));
+      setEditingConversationId(null);
+      setEditingTitle("");
+    } catch (requestError) {
+      if (isUnavailableConversationError(requestError)) {
+        setConversationList((current) => current.filter((conversation) => conversation.id !== id));
+        setEditingConversationId(null);
+        setEditingTitle("");
+        if (conversationId === id) {
+          setConversationId(undefined);
+          restoredConversationRef.current = null;
+          clearStoredConversationId();
+          setMessages([]);
+          setQuery("");
+          setError(null);
+          setFailedQuery(null);
+          onSelectionChange([]);
+        }
+      } else {
+        setConversationListError(safeConversationRenameErrorMessage(requestError));
+      }
+    } finally {
+      setRenamingConversationId(null);
+    }
   };
 
   return (
@@ -304,6 +460,100 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           {session.status !== "active" && session.status !== "loading" && (
             <button type="button" onClick={() => loadSession(true)} className="mt-4 rounded-md border border-cyan/30 px-3 py-2 text-sm text-cyan-100 hover:bg-cyan/10">Retry session</button>
           )}
+        </div>
+        <div className="rounded-2xl border border-white/10 bg-panel/80 p-5" aria-label="Conversation history">
+          <p className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">Conversation history</p>
+          <div className="mt-3 flex items-center gap-2">
+            <label htmlFor="conversation-history-search" className="sr-only">Search conversation history</label>
+            <input
+              id="conversation-history-search"
+              type="search"
+              value={conversationSearch}
+              onChange={(event) => setConversationSearch(event.target.value)}
+              placeholder="Search conversations"
+              maxLength={120}
+              className="min-w-0 flex-1 rounded-md border border-white/10 bg-slate-950/60 px-3 py-2 text-xs text-white outline-none transition placeholder:text-slate-600 focus:border-cyan/60 focus:ring-2 focus:ring-cyan/20"
+            />
+            {conversationSearch && (
+              <button
+                type="button"
+                onClick={() => setConversationSearch("")}
+                className="rounded px-2 py-2 text-xs text-slate-300 hover:bg-white/10"
+                aria-label="Clear conversation search"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          {loadingConversationList && <p className="mt-3 text-xs text-cyan-200" role="status">Loading conversations…</p>}
+          {conversationListError && <p className="mt-3 text-xs text-rose-200" role="alert">{conversationListError}</p>}
+          {!loadingConversationList && !conversationListError && conversationList.length === 0 && (
+            <p className="mt-3 text-xs text-slate-500">No previous conversations yet.</p>
+          )}
+          {!loadingConversationList && !conversationListError && conversationList.length > 0 && filteredConversationList.length === 0 && (
+            <p className="mt-3 text-xs text-slate-500" role="status">No conversations match your search.</p>
+          )}
+          <div className="mt-3 space-y-2">
+            {filteredConversationList.map((conversation) => (
+              <div key={conversation.id} className={`rounded-md border p-2 ${conversation.id === conversationId ? "border-cyan/60 bg-cyan/10" : "border-white/10"}`}>
+                <div className="flex items-start gap-2">
+                  {editingConversationId === conversation.id ? (
+                    <form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={(event) => { event.preventDefault(); void saveConversationTitle(conversation.id); }}>
+                      <label htmlFor={`conversation-title-${conversation.id}`} className="sr-only">Conversation title</label>
+                      <input
+                        id={`conversation-title-${conversation.id}`}
+                        value={editingTitle}
+                        onChange={(event) => setEditingTitle(event.target.value)}
+                        maxLength={80}
+                        autoFocus
+                        disabled={renamingConversationId === conversation.id}
+                        className="min-w-0 flex-1 rounded border border-cyan/40 bg-slate-950 px-2 py-1 text-xs text-white outline-none"
+                      />
+                      <button type="submit" disabled={renamingConversationId === conversation.id} className="rounded px-2 py-1 text-xs text-cyan-100 hover:bg-cyan/10 disabled:opacity-50">{renamingConversationId === conversation.id ? "Saving…" : "Save"}</button>
+                      <button type="button" onClick={() => { setEditingConversationId(null); setEditingTitle(""); }} disabled={renamingConversationId === conversation.id} className="rounded px-2 py-1 text-xs text-slate-300 hover:bg-white/10 disabled:opacity-50">Cancel</button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void openConversation(conversation.id)}
+                      disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
+                      aria-current={conversation.id === conversationId ? "true" : undefined}
+                      className="min-w-0 flex-1 rounded px-1 py-1 text-left text-xs text-slate-300 transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <span className="block truncate">{conversation.title}</span>
+                      <span className="mt-1 block text-slate-500">{conversation.status} · {new Date(conversation.updated_at).toLocaleString()}</span>
+                    </button>
+                  )}
+                  {editingConversationId !== conversation.id && (
+                    <button
+                      type="button"
+                      onClick={() => { setEditingConversationId(conversation.id); setEditingTitle(conversation.title); setConversationListError(null); }}
+                      disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
+                      aria-label={`Rename ${conversation.title}`}
+                      className="rounded px-2 py-1 text-xs text-cyan-200 transition hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Rename
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void removeConversation(conversation.id)}
+                    disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
+                    aria-label={confirmDeleteId === conversation.id ? `Confirm deletion of ${conversation.title}` : `Delete ${conversation.title}`}
+                    className="rounded px-2 py-1 text-xs text-rose-200 transition hover:bg-rose-400/10 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {deletingConversationId === conversation.id ? "Deleting…" : confirmDeleteId === conversation.id ? "Confirm" : "Delete"}
+                  </button>
+                </div>
+                {confirmDeleteId === conversation.id && deletingConversationId !== conversation.id && (
+                  <div className="mt-2 rounded border border-rose-300/20 bg-rose-400/10 px-2 py-2 text-xs text-rose-100" role="alertdialog" aria-label={`Confirm deletion of ${conversation.title}`}>
+                    <p>Delete this conversation and its messages?</p>
+                    <button type="button" onClick={() => setConfirmDeleteId(null)} className="mt-2 rounded border border-white/20 px-2 py-1 text-slate-200 hover:bg-white/10">Cancel</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
         <div className="rounded-2xl border border-white/10 bg-panel/80 p-5 text-sm text-slate-400">
           <p className="font-medium text-slate-200">Sources</p>

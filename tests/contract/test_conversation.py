@@ -14,6 +14,9 @@ from packages.domain.conversation import (
     ConversationOwnershipDenied,
     InMemoryConversationRepository,
     InMemoryMessageRepository,
+    conversation_display_title,
+    derive_conversation_title,
+    InvalidConversationTitle,
 )
 from packages.domain.llm import FakeLLMGateway
 from packages.domain.quota import InMemoryQuotaRepository, QuotaService
@@ -48,6 +51,13 @@ def test_conversation_and_message_contracts_reject_undeclared_fields() -> None:
         ChatTurnRequest(message="x" * 32_001)
 
 
+def test_conversation_title_is_deterministic_normalized_bounded_and_safe() -> None:
+    assert derive_conversation_title("  Résumé\n\t  du   projet  ") == "Résumé du projet"
+    assert derive_conversation_title("\n\t") == "New conversation"
+    assert len(derive_conversation_title("x" * 200)) == 80
+    assert conversation_display_title(type("LegacyConversation", (), {"title": None})()) == "New conversation"
+
+
 def test_conversation_creation_and_ownership_are_enforced() -> None:
     service = _service()
     first = _owner()
@@ -61,6 +71,25 @@ def test_conversation_creation_and_ownership_are_enforced() -> None:
             request=ChatTurnRequest(conversation_id=result.conversation_id, message="Cross-user"),
             request_id="conversation-2",
         )
+
+
+def test_conversation_title_rename_is_owned_and_bounded() -> None:
+    service = _service()
+    first = _owner()
+    result = service.execute(owner=first, request=ChatTurnRequest(message="Automatic title"), request_id="rename-create")
+
+    renamed = service.rename_conversation(
+        owner=first,
+        conversation_id=result.conversation_id,
+        title="  Custom\n  title  ",
+        request_id="rename-1",
+    )
+
+    assert renamed.title == "Custom title"
+    with pytest.raises(InvalidConversationTitle):
+        service.rename_conversation(owner=first, conversation_id=result.conversation_id, title="x" * 81, request_id="rename-2")
+    with pytest.raises(ConversationOwnershipDenied):
+        service.rename_conversation(owner=_owner(), conversation_id=result.conversation_id, title="Other", request_id="rename-3")
     with pytest.raises(ConversationNotFound):
         service.execute(
             owner=first,
