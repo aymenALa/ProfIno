@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from uuid import UUID
 
 import pytest
@@ -8,7 +9,7 @@ from packages.db.document_chunk_repository import InMemoryDocumentChunkRepositor
 from packages.domain.chunking import ChunkMetadata, DocumentChunk
 from packages.domain.context import DeterministicContextAssembler
 from packages.domain.conversation import ConversationOwner, InMemoryConversationRepository, InMemoryMessageRepository
-from packages.domain.document import DocumentOwner, InMemoryDocumentRepository
+from packages.domain.document import DocumentOwner, DocumentRecord, InMemoryDocumentRepository
 from packages.domain.embedding import EmbeddingVector, FakeEmbeddingGateway
 from packages.domain.llm import FakeLLMGateway, LLMCompletionRequest, LLMCompletionResponse
 from packages.domain.quota import InMemoryQuotaRepository, QuotaService
@@ -126,8 +127,47 @@ def test_successful_rag_turn_persists_messages_and_only_returns_selected_citatio
     assert response.diagnostics.selected_context_count == 1
     assert response.diagnostics.empty_retrieval is False
     assert retriever.modes == [RetrievalSearchMode.KEYWORD]
-    assert len(messages.list_for_conversation(response.conversation_id, owner=OWNER)) == 2
+    persisted_messages = messages.list_for_conversation(response.conversation_id, owner=OWNER)
+    assert len(persisted_messages) == 2
+    persisted_citations = persisted_messages[1].metadata["citations"]
+    assert persisted_citations[0]["citation_id"] == response.answer.citations[0].citation_id
+    assert persisted_citations[0]["source_format"] == response.answer.citations[0].source_format
+    assert "document_id" not in persisted_citations[0]
+    assert "chunk_id" not in persisted_citations[0]
+    assert "content_sha256" not in persisted_citations[0]
     assert quota.token_status(OWNER.quota_principal()).reserved == 0
+
+
+def test_owned_document_filename_is_enriched_and_persisted_without_sensitive_fields() -> None:
+    documents = InMemoryDocumentRepository()
+    document = documents.create(
+        DocumentRecord(
+            id=make_result().provenance.document_id,
+            owner=DocumentOwner(principal_type=OWNER.principal_type, principal_id=OWNER.principal_id, session_id=OWNER.session_id),
+            original_filename="  Résumé   —   sécurité.txt  ",
+            storage_path="documents/should-never-be-returned.txt",
+            content_type="text/plain",
+            size_bytes=10,
+            checksum_sha256="b" * 64,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        )
+    )
+    rag, _, messages = service(document_repository=documents)
+
+    response = rag.execute(
+        owner=OWNER,
+        request=RAGChatRequest(query="Explain ownership"),
+        request_id="filename-1",
+    )
+
+    assert response.answer.citations[0].document_filename == "Résumé — sécurité.txt"
+    persisted = messages.list_for_conversation(response.conversation_id, owner=OWNER)[1].metadata["citations"][0]
+    assert persisted["document_filename"] == "Résumé — sécurité.txt"
+    assert "storage_path" not in persisted
+    assert "owner_id" not in persisted
+    assert "document_id" not in persisted
+    assert "chunk_id" not in persisted
 
 
 def test_rag_generation_keeps_document_in_user_context_not_system_instructions() -> None:

@@ -19,6 +19,7 @@ export type RagCitation = {
   page_number?: number | null;
   section?: string | null;
   source_format: string;
+  document_filename?: string | null;
   content_sha256: string;
   start_offset: number;
   end_offset: number;

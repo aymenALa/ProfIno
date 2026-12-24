@@ -65,6 +65,7 @@ class CitationReference(BaseModel):
     page_number: int | None = Field(default=None, ge=1)
     section: str | None = Field(default=None, max_length=512)
     source_format: str = Field(min_length=1, max_length=32)
+    document_filename: str | None = Field(default=None, max_length=255)
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     start_offset: int = Field(ge=0)
     end_offset: int = Field(ge=0)

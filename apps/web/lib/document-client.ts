@@ -27,6 +27,22 @@ export type DocumentListResponse = {
   request_id: string;
 };
 
+export type DocumentStatusFilter = "all" | "ready" | "processing" | "failed" | "uploaded";
+
+export function normalizeDocumentSearchText(value: string): string {
+  return value
+    .normalize("NFKC")
+    .toLocaleLowerCase()
+    .replace(/[!"#$%&'()*+,./:;<=>?@[\\\]^_`{|}~，。！？；：、（）［］【】《》“”‘’…–—-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function documentMatchesSearch(document: DocumentLibraryItem, query: string): boolean {
+  const normalizedQuery = normalizeDocumentSearchText(query);
+  return !normalizedQuery || normalizeDocumentSearchText(document.original_filename).includes(normalizedQuery);
+}
+
 export type IndexingMetadata = {
   document_id: string;
   status: "ready";

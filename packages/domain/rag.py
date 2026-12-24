@@ -13,7 +13,7 @@ from .context import (
     ContextBudget,
     build_grounded_prompt,
 )
-from .document import DocumentError, DocumentNotFound, DocumentOwner as DocumentOwnerModel, DocumentRepository
+from .document import DocumentError, DocumentNotFound, DocumentOwner as DocumentOwnerModel, DocumentRepository, DocumentStatus, normalize_document_filename
 from .conversation import (
     ConversationError,
     ConversationMessageRole,
@@ -279,9 +279,19 @@ class RAGChatService:
                     request_id=request_id,
                 )
             )
+            citations = self._enrich_citation_filenames(
+                assembled.citations,
+                owner,
+                access_token=access_token,
+            )
             generated = self._generate(request, assembled, owner, request_id)
             user_message, assistant_message = self._persist(
-                conversation, owner, request, generated, access_token=access_token
+                conversation,
+                owner,
+                request,
+                generated,
+                citations,
+                access_token=access_token,
             )
             return RAGChatResponse(
                 conversation_id=conversation.id,
@@ -289,7 +299,7 @@ class RAGChatService:
                 assistant_message_id=assistant_message.id,
                 answer=RAGAnswer(
                     content=generated.content,
-                    citations=assembled.citations,
+                    citations=citations,
                     generation=SafeGenerationMetadata(
                         provider=generated.provider.provider,
                         model=generated.provider.model,
@@ -348,6 +358,39 @@ class RAGChatService:
             principal_id=owner.principal_id,
             session_id=owner.session_id,
         )
+
+    def _enrich_citation_filenames(
+        self,
+        citations: list[CitationReference],
+        owner: ConversationOwner,
+        *,
+        access_token: str | None,
+    ) -> list[CitationReference]:
+        if not citations or self._document_repository is None:
+            return citations
+        document_owner = self._document_owner(owner)
+        filenames: dict[UUID, str] = {}
+        for citation in citations:
+            if citation.document_id in filenames:
+                continue
+            try:
+                document = self._document_repository.get(
+                    citation.document_id,
+                    owner=document_owner,
+                    access_token=access_token,
+                )
+                if document is not None and document.status is not DocumentStatus.DELETED:
+                    filename = normalize_document_filename(document.original_filename)
+                    if filename:
+                        filenames[citation.document_id] = filename
+            except Exception:
+                # Citation enrichment is optional. Retrieval and generation remain
+                # successful when metadata lookup is unavailable or denied.
+                continue
+        return [
+            citation.model_copy(update={"document_filename": filenames.get(citation.document_id)})
+            for citation in citations
+        ]
 
     def _effective_retrieval_mode(self, requested: RetrievalSearchMode) -> RetrievalSearchMode:
         # Deterministic 32-dimensional vectors are useful for exercising the
@@ -410,13 +453,49 @@ class RAGChatService:
                 raise RAGGenerationTimeout() from None
             raise RAGGenerationUnavailable() from None
 
-    def _persist(self, conversation: ConversationRecord, owner: ConversationOwner, request: RAGChatRequest, generated, *, access_token: str | None):
+    def _persist(
+        self,
+        conversation: ConversationRecord,
+        owner: ConversationOwner,
+        request: RAGChatRequest,
+        generated,
+        citations: list[CitationReference],
+        *,
+        access_token: str | None,
+    ):
         from datetime import datetime, timezone
 
         now = datetime.now(timezone.utc)
         try:
             user = self._messages.create(MessageRecord(id=uuid4(), conversation_id=conversation.id, owner=owner, role=ConversationMessageRole.USER, content=request.query, status=MessageStatus.COMPLETED, created_at=now, input_tokens=generated.usage.prompt_tokens), access_token=access_token)
-            assistant = self._messages.create(MessageRecord(id=uuid4(), conversation_id=conversation.id, owner=owner, role=ConversationMessageRole.ASSISTANT, content=generated.content, status=MessageStatus.COMPLETED, created_at=now, input_tokens=generated.usage.prompt_tokens, output_tokens=generated.usage.completion_tokens, usage=generated.usage), access_token=access_token)
+            safe_citations = [
+                {
+                    "citation_id": citation.citation_id,
+                    "ordinal": citation.ordinal,
+                    "page_number": citation.page_number,
+                    "section": citation.section,
+                    "source_format": citation.source_format,
+                    "document_filename": citation.document_filename,
+                    "final_score": citation.final_score,
+                }
+                for citation in citations
+            ]
+            assistant = self._messages.create(
+                MessageRecord(
+                    id=uuid4(),
+                    conversation_id=conversation.id,
+                    owner=owner,
+                    role=ConversationMessageRole.ASSISTANT,
+                    content=generated.content,
+                    status=MessageStatus.COMPLETED,
+                    created_at=now,
+                    input_tokens=generated.usage.prompt_tokens,
+                    output_tokens=generated.usage.completion_tokens,
+                    usage=generated.usage,
+                    metadata={"citations": safe_citations},
+                ),
+                access_token=access_token,
+            )
             return user, assistant
         except Exception as error:
             raise RAGPersistenceFailed() from error

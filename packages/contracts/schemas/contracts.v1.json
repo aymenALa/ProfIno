@@ -575,6 +575,7 @@
         "page_number": { "type": ["integer", "null"], "minimum": 1 },
         "section": { "type": ["string", "null"], "maxLength": 512 },
         "source_format": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "document_filename": { "type": ["string", "null"], "maxLength": 255 },
         "content_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "start_offset": { "type": "integer", "minimum": 0 },
         "end_offset": { "type": "integer", "minimum": 0 },

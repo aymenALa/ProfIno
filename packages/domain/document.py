@@ -5,7 +5,9 @@ from datetime import datetime
 from enum import StrEnum
 from hashlib import sha256
 from pathlib import PurePosixPath
+import re
 from typing import Protocol
+import unicodedata
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +15,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 MAX_DOCUMENT_SIZE_BYTES = 100 * 1024 * 1024
 MAX_DOCUMENT_LIST_LIMIT = 100
+MAX_SAFE_DOCUMENT_FILENAME_LENGTH = 255
+
+
+def normalize_document_filename(filename: str) -> str:
+    normalized = unicodedata.normalize("NFKC", filename)
+    normalized = "".join(character for character in normalized if unicodedata.category(character) not in {"Cc", "Cf"})
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return normalized[:MAX_SAFE_DOCUMENT_FILENAME_LENGTH]
 
 
 class DocumentStatus(StrEnum):

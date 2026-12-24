@@ -15,6 +15,7 @@ import {
   safeConversationErrorMessage,
   conversationMatchesSearch,
   type ConversationListItem,
+  type ConversationMessage,
 } from "../lib/conversation-client";
 import type { DocumentLibraryItem } from "../lib/document-client";
 
@@ -64,6 +65,48 @@ function storeConversationId(conversationId: string): void {
   } catch {
     // Browser storage can be unavailable; the active in-memory state remains usable.
   }
+}
+
+function restoredCitations(metadata: Record<string, unknown>): RagCitation[] | undefined {
+  const values = metadata.citations;
+  if (!Array.isArray(values)) return undefined;
+  const citations = values.flatMap((value) => {
+    if (!value || typeof value !== "object") return [];
+    const item = value as Record<string, unknown>;
+    if (
+      typeof item.citation_id !== "string" || !/^c-[0-9a-f]{16}$/i.test(item.citation_id) ||
+      typeof item.ordinal !== "number" || !Number.isInteger(item.ordinal) || item.ordinal < 0 ||
+      typeof item.source_format !== "string" || item.source_format.length === 0 || item.source_format.length > 32 ||
+      typeof item.final_score !== "number" || item.final_score < 0 || item.final_score > 1
+    ) return [];
+    const pageNumber = item.page_number;
+    const section = item.section;
+    const filename = item.document_filename;
+    return [{
+      citation_id: item.citation_id,
+      document_id: "",
+      chunk_id: "",
+      ordinal: item.ordinal,
+      source_format: item.source_format,
+      document_filename: typeof filename === "string" && filename.length > 0 && filename.length <= 255 ? filename : null,
+      final_score: item.final_score,
+      content_sha256: "",
+      start_offset: 0,
+      end_offset: 0,
+      page_number: typeof pageNumber === "number" && Number.isInteger(pageNumber) && pageNumber > 0 ? pageNumber : null,
+      section: typeof section === "string" && section.length <= 512 ? section : null,
+    }];
+  });
+  return citations.length > 0 ? citations : undefined;
+}
+
+function restoredChatMessage(message: ConversationMessage): ChatMessage {
+  return {
+    id: message.id,
+    role: message.role as "user" | "assistant",
+    content: message.content,
+    citations: message.role === "assistant" ? restoredCitations(message.metadata) : undefined,
+  };
 }
 
 export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChange }: ChatWorkspaceProps) {
@@ -140,11 +183,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
         setMessages(
           history.messages
             .filter((message): message is typeof message & { role: "user" | "assistant" } => message.role === "user" || message.role === "assistant")
-            .map((message) => ({
-              id: message.id,
-              role: message.role,
-              content: message.content,
-            })),
+          .map(restoredChatMessage),
         );
         const validSelection = selectedDocumentIds.filter((id) =>
           documents.some((document) => document.id === id && document.status === "ready"),
@@ -266,7 +305,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
       setMessages(
         history.messages
           .filter((message): message is typeof message & { role: "user" | "assistant" } => message.role === "user" || message.role === "assistant")
-          .map((message) => ({ id: message.id, role: message.role, content: message.content })),
+          .map(restoredChatMessage),
       );
       const validSelection = selectedDocumentIds.filter((selectedId) =>
         documents.some((document) => document.id === selectedId && document.status === "ready"),
@@ -588,15 +627,39 @@ function MessageCard({ message }: { message: ChatMessage }) {
         <div className="mt-4 border-t border-white/10 pt-3">
           <p className="text-xs font-medium uppercase tracking-[0.16em] text-cyan-200">Sources</p>
           <ul className="mt-2 space-y-2">
-            {message.citations.map((citation, index) => <Citation key={citation.citation_id} citation={citation} index={index} />)}
+            {message.citations.map((citation, index) => <SafeCitation key={citation.citation_id} citation={citation} index={index} />)}
           </ul>
         </div>
+      )}
+      {message.role === "assistant" && (!message.citations || message.citations.length === 0) && (
+        <p className="mt-3 border-t border-white/10 pt-3 text-xs text-slate-500" role="status">No supporting sources were found for this answer.</p>
       )}
     </article>
   );
 }
 
-function Citation({ citation, index }: { citation: RagCitation; index: number }) {
+function SafeCitation({ citation, index }: { citation: RagCitation; index: number }) {
+  return (
+    <li className="rounded-lg bg-black/20 px-3 py-2 text-xs text-slate-400">
+      <details>
+        <summary className="cursor-pointer list-inside rounded text-cyan-100 outline-none focus:ring-2 focus:ring-cyan/40">
+          <span className="font-medium">[{index + 1}] {citation.document_filename || "Source"} - {citation.source_format}</span>
+          <span className="ml-2 text-slate-500">relevance {Math.round(citation.final_score * 100)}%</span>
+        </summary>
+        <dl className="mt-2 grid gap-1 border-t border-white/10 pt-2 sm:grid-cols-2">
+          <div><dt className="text-slate-500">Citation reference</dt><dd className="font-mono text-slate-300">{citation.citation_id}</dd></div>
+          {citation.document_filename ? <div><dt className="text-slate-500">Document</dt><dd className="truncate">{citation.document_filename}</dd></div> : null}
+          <div><dt className="text-slate-500">Format</dt><dd>{citation.source_format}</dd></div>
+          {citation.page_number ? <div><dt className="text-slate-500">Page</dt><dd>{citation.page_number}</dd></div> : null}
+          {citation.section ? <div><dt className="text-slate-500">Section</dt><dd>{citation.section}</dd></div> : null}
+          <div><dt className="text-slate-500">Relevance</dt><dd>{Math.round(citation.final_score * 100)}%</dd></div>
+        </dl>
+      </details>
+    </li>
+  );
+}
+
+function LegacyCitation({ citation, index }: { citation: RagCitation; index: number }) {
   return (
     <li className="rounded-lg bg-black/20 px-3 py-2 text-xs text-slate-400">
       <span className="font-medium text-cyan-100">[{index + 1}]</span>{" "}
