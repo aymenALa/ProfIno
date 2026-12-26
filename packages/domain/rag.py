@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Literal, Mapping
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -14,6 +15,7 @@ from .context import (
     build_grounded_prompt,
 )
 from .document import DocumentError, DocumentNotFound, DocumentOwner as DocumentOwnerModel, DocumentRepository, DocumentStatus, normalize_document_filename
+from .educational_agents import AgentRequest, FakeEducationalAgentTree, NativeEducationalAgentExecutor
 from .conversation import (
     ConversationError,
     ConversationMessageRole,
@@ -37,15 +39,24 @@ from .embedding import (
 )
 from .llm import (
     InvalidLLMRequest,
-    LLMCompletionRequest,
     LLMGenerationParameters,
     LLMGateway,
     LLMGatewayError,
     LLMMessage,
     LLMMessageRole,
     LLMModelIdentifier,
+    LLMProviderMetadata,
+    LLMUsage,
 )
 from .quota import QuotaError, QuotaService, RequestQuotaExceeded, TokenQuotaExceeded
+from .runtime import (
+    RAGRuntime,
+    NativeRAGRuntime,
+    RuntimeCompletionRequest,
+    RuntimeCompletionResponse,
+    RuntimeCitationInput,
+    RuntimeProviderUnavailable,
+)
 from .retrieval import (
     HybridRetriever,
     RetrievalError,
@@ -64,6 +75,8 @@ class RAGChatRequest(BaseModel):
     top_k: int = Field(default=10, gt=0, le=20)
     min_score: float = Field(default=0.0, ge=0.0, le=1.0)
     mode: RetrievalSearchMode = RetrievalSearchMode.HYBRID
+    runtime: Literal["native", "anythingllm", "hybrid"] | None = None
+    rag_mode: Literal["native", "educational_tree"] | None = None
 
     @field_validator("query")
     @classmethod
@@ -182,6 +195,18 @@ class RAGGenerationTimeout(RAGGenerationUnavailable):
     status_code = 504
 
 
+class RAGRuntimeUnavailable(RAGError):
+    error_code = "RAG_RUNTIME_UNAVAILABLE"
+    status_code = 503
+    message = "The selected runtime is not available."
+
+
+class RAGEducationalTreeRejected(RAGError):
+    error_code = "RAG_EDUCATIONAL_TREE_REJECTED"
+    status_code = 422
+    message = "The educational response could not be verified against the controlled context."
+
+
 class RAGPersistenceFailed(RAGError):
     error_code = "RAG_PERSISTENCE_FAILED"
     retryable = True
@@ -209,6 +234,14 @@ class RAGChatService:
         max_input_tokens: int = 8_000,
         max_output_tokens: int = 1_000,
         context_budget: ContextBudget | None = None,
+        runtime: RAGRuntime | None = None,
+        runtimes: Mapping[str, RAGRuntime] | None = None,
+        available_runtimes: set[str] | None = None,
+        default_runtime_name: str = "native",
+        educational_tree: FakeEducationalAgentTree | None = None,
+        educational_executor: NativeEducationalAgentExecutor | None = None,
+        educational_tree_enabled: bool = False,
+        default_rag_mode: str = "native",
     ) -> None:
         self._conversations = conversations
         self._messages = messages
@@ -216,6 +249,14 @@ class RAGChatService:
         self._retriever = retriever
         self._context_assembler = context_assembler
         self._llm_gateway = llm_gateway
+        self._runtime = runtime or NativeRAGRuntime(llm_gateway)
+        self._runtimes = dict(runtimes or {default_runtime_name: self._runtime})
+        self._available_runtimes = set(available_runtimes or self._runtimes.keys())
+        self._default_runtime_name = default_runtime_name
+        self._educational_tree = educational_tree
+        self._educational_executor = educational_executor
+        self._educational_tree_enabled = educational_tree_enabled
+        self._default_rag_mode = default_rag_mode
         self._quota_service = quota_service
         self._document_repository = document_repository
         self._embedding_provider = embedding_provider
@@ -239,6 +280,8 @@ class RAGChatService:
         request_id: str,
         access_token: str | None = None,
     ) -> RAGChatResponse:
+        selected_runtime = self._resolve_runtime(request.runtime)
+        selected_rag_mode = self._resolve_rag_mode(request.rag_mode)
         try:
             self._quota_service.admit_request(owner.quota_principal(), request_id=request_id)
         except (RequestQuotaExceeded, TokenQuotaExceeded, QuotaError):
@@ -284,7 +327,14 @@ class RAGChatService:
                 owner,
                 access_token=access_token,
             )
-            generated = self._generate(request, assembled, owner, request_id)
+            generated = self._generate(
+                request,
+                assembled,
+                owner,
+                request_id,
+                selected_runtime,
+                selected_rag_mode,
+            )
             user_message, assistant_message = self._persist(
                 conversation,
                 owner,
@@ -326,6 +376,25 @@ class RAGChatService:
         except (EmbeddingError, RetrievalError, ContextAssemblyError, LLMGatewayError, ConversationError, Exception) as error:
             self._cleanup_new_conversation(conversation, owner, created_conversation, access_token)
             raise self._map_error(error) from None
+
+    def _resolve_runtime(self, requested: str | None) -> RAGRuntime:
+        name = requested or self._default_runtime_name
+        if name not in self._available_runtimes:
+            raise RAGRuntimeUnavailable()
+        runtime = self._runtimes.get(name)
+        if runtime is None:
+            raise RAGRuntimeUnavailable()
+        return runtime
+
+    def _resolve_rag_mode(self, requested: str | None) -> str:
+        mode = requested or self._default_rag_mode
+        if mode == "native":
+            return mode
+        if mode == "educational_tree" and self._educational_tree_enabled and (
+            self._educational_tree is not None or self._educational_executor is not None
+        ):
+            return mode
+        raise RAGRuntimeUnavailable()
 
     def _validate_document_selection(
         self,
@@ -418,16 +487,41 @@ class RAGChatService:
                 raise RAGEmbeddingUnavailable() from None
             raise
 
-    def _generate(self, request: RAGChatRequest, context: AssembledContext, owner: ConversationOwner, request_id: str):
+    def _generate(
+        self,
+        request: RAGChatRequest,
+        context: AssembledContext,
+        owner: ConversationOwner,
+        request_id: str,
+        runtime: RAGRuntime,
+        rag_mode: str,
+    ):
+        if rag_mode == "educational_tree":
+            return self._generate_with_educational_tree(request, context, owner, request_id)
         grounded_prompt = build_grounded_prompt(
             query=request.query,
             context=context,
             selected_document=bool(request.document_ids),
         )
         try:
-            generated = self._llm_gateway.complete(
-                LLMCompletionRequest(
+            generated = runtime.complete(
+                RuntimeCompletionRequest(
+                    question=request.query,
                     model=LLMModelIdentifier(provider=self._llm_provider, model=self._llm_model),
+                    grounded_context=context.context_text,
+                    citations=[
+                        RuntimeCitationInput(
+                            ordinal=citation.ordinal,
+                            page_number=citation.page_number,
+                            section=citation.section,
+                            source_format=citation.source_format,
+                            document_filename=citation.document_filename,
+                            final_score=citation.final_score,
+                        )
+                        for citation in context.citations
+                    ],
+                    parameters=LLMGenerationParameters(max_output_tokens=self._max_output_tokens),
+                    max_input_tokens=self._max_input_tokens,
                     messages=[
                         LLMMessage(
                             role=LLMMessageRole.SYSTEM,
@@ -435,8 +529,6 @@ class RAGChatService:
                         ),
                         LLMMessage(role=LLMMessageRole.USER, content=grounded_prompt.user_message),
                     ],
-                    parameters=LLMGenerationParameters(max_output_tokens=self._max_output_tokens),
-                    max_input_tokens=self._max_input_tokens,
                 ),
                 quota_principal=owner.quota_principal(),
                 request_id=request_id,
@@ -448,10 +540,67 @@ class RAGChatService:
                     }
                 )
             return generated
+        except RuntimeProviderUnavailable:
+            raise RAGRuntimeUnavailable() from None
         except LLMGatewayError as error:
-            if error.error_code == "LLM_PROVIDER_TIMEOUT":
+            if error.error_code in {"LLM_PROVIDER_TIMEOUT", "RUNTIME_PROVIDER_TIMEOUT"}:
                 raise RAGGenerationTimeout() from None
             raise RAGGenerationUnavailable() from None
+
+    def _generate_with_educational_tree(
+        self,
+        request: RAGChatRequest,
+        context: AssembledContext,
+        owner: ConversationOwner,
+        request_id: str,
+    ):
+        if not self._educational_tree_enabled or (self._educational_tree is None and self._educational_executor is None):
+            raise RAGRuntimeUnavailable()
+        agent_request = AgentRequest(
+            question=request.query,
+            controlled_context=context.context_text,
+            citations=[
+                RuntimeCitationInput(
+                    ordinal=citation.ordinal,
+                    page_number=citation.page_number,
+                    section=citation.section,
+                    source_format=citation.source_format,
+                    document_filename=citation.document_filename,
+                    final_score=citation.final_score,
+                )
+                for citation in context.citations
+            ],
+            complexity="complex",
+        )
+        if self._educational_executor is not None:
+            educational = self._educational_executor.execute(
+                agent_request,
+                quota_principal=owner.quota_principal(),
+                request_id=request_id,
+            )
+        else:
+            educational = self._educational_tree.run_with_context(agent_request, request_id=request_id)
+        if educational.error_category is not None or educational.answer is None:
+            if educational.error_category == "tree_disabled":
+                raise RAGRuntimeUnavailable()
+            if educational.error_category == "provider_timeout":
+                raise RAGGenerationTimeout() from None
+            if educational.error_category in {"provider_unavailable", "provider_rate_limited", "provider_quota_exceeded"}:
+                raise RAGGenerationUnavailable() from None
+            raise RAGEducationalTreeRejected() from None
+        return RuntimeCompletionResponse(
+            content=educational.answer,
+            usage=educational.usage or LLMUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            finish_reason=educational.finish_reason,
+            provider=LLMProviderMetadata(
+                provider=(educational.provider.provider if educational.provider else "educational-tree"),
+                model=(educational.provider.model if educational.provider else "deterministic-v1"),
+                request_id=request_id,
+            ),
+            citations=educational.citations,
+            graph_focus_hint=None,
+            tool_calls=[],
+        )
 
     def _persist(
         self,

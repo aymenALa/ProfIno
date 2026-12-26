@@ -68,6 +68,12 @@ class LazySupabaseAuthGateway:
     def sign_in_anonymous(self, captcha_token: str | None = None):
         return self._get_gateway().sign_in_anonymous(captcha_token)
 
+    def sign_up_email(self, email: str, password: str):
+        return self._get_gateway().sign_up_email(email, password)
+
+    def sign_in_email(self, email: str, password: str):
+        return self._get_gateway().sign_in_email(email, password)
+
     def refresh_access_token(self, refresh_token: str):
         return self._get_gateway().refresh_access_token(refresh_token)
 

@@ -110,6 +110,10 @@ def test_supabase_storage_adapter_uses_caller_token_and_supported_methods() -> N
             calls.append(("remove", paths))
             return []
 
+        def list(self, path, options):
+            calls.append(("list", (path, options)))
+            return [{"name": "document.txt"}]
+
     class Storage:
         def from_(self, bucket):
             calls.append(("bucket", bucket))
@@ -125,8 +129,10 @@ def test_supabase_storage_adapter_uses_caller_token_and_supported_methods() -> N
     path = f"documents/{OWNER.principal_id}/document.txt"
     adapter.put(path, b"hello", content_type="text/plain", owner=OWNER, access_token="caller-token")
     adapter.delete(path, owner=OWNER, access_token="caller-token")
+    assert adapter.count_existing([path], owner=OWNER, access_token="caller-token") == 1
 
     assert ("token", "caller-token") in calls
     assert ("bucket", "profino-local") in calls
     assert any(kind == "upload" for kind, _ in calls)
     assert any(kind == "remove" for kind, _ in calls)
+    assert any(kind == "list" for kind, _ in calls)

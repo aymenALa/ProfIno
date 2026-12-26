@@ -110,6 +110,18 @@ def _clear_supabase_cookies(response: Response, request: Request) -> None:
     response.delete_cookie(key=settings.supabase_refresh_cookie_name, **cookie_options)
 
 
+def _clear_legacy_session_cookie(response: Response, request: Request) -> None:
+    """Expire the memory-session cookie when switching to Supabase Auth."""
+    settings: Settings = request.app.state.settings
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        httponly=True,
+        samesite=settings.session_cookie_same_site,
+        secure=settings.session_cookie_secure,
+        path="/",
+    )
+
+
 def _supabase_gateway(request: Request) -> AuthGateway:
     return request.app.state.auth_gateway
 

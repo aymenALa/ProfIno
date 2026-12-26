@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 import pytest
+from pydantic import ValidationError
 
 from packages.db.document_chunk_repository import InMemoryDocumentChunkRepository
 from packages.domain.chunking import ChunkMetadata, DocumentChunk
@@ -13,7 +14,7 @@ from packages.domain.document import DocumentOwner, DocumentRecord, InMemoryDocu
 from packages.domain.embedding import EmbeddingVector, FakeEmbeddingGateway
 from packages.domain.llm import FakeLLMGateway, LLMCompletionRequest, LLMCompletionResponse
 from packages.domain.quota import InMemoryQuotaRepository, QuotaService
-from packages.domain.rag import RAGChatRequest, RAGChatService, RAGDocumentNotFound, RAGGenerationUnavailable, RAGQuotaExceeded
+from packages.domain.rag import RAGChatRequest, RAGChatService, RAGDocumentNotFound, RAGGenerationUnavailable, RAGQuotaExceeded, RAGRuntimeUnavailable
 from packages.domain.retrieval import (
     FusedRetrievalResult,
     HybridRetrievalResponse,
@@ -111,6 +112,20 @@ def test_selected_document_must_belong_to_caller_and_be_ready() -> None:
             request=RAGChatRequest(query="scoped", document_ids=[UUID("33333333-3333-4333-8333-333333333333")]),
             request_id="selection-1",
         )
+
+
+def test_runtime_selection_defaults_to_native_and_rejects_unavailable_runtime() -> None:
+    rag, _, _ = service()
+    assert RAGChatRequest(query="native default").runtime is None
+    assert RAGChatRequest(query="native explicit", runtime="native").runtime == "native"
+    with pytest.raises(RAGRuntimeUnavailable):
+        rag.execute(
+            owner=OWNER,
+            request=RAGChatRequest(query="unavailable", runtime="hybrid"),
+            request_id="runtime-unavailable",
+        )
+    with pytest.raises(ValidationError):
+        RAGChatRequest(query="invalid", runtime="provider")
 
 
 def test_successful_rag_turn_persists_messages_and_only_returns_selected_citations() -> None:

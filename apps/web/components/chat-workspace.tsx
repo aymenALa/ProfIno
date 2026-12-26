@@ -4,6 +4,11 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 
 import { bootstrapAnonymousSession, type SessionState } from "../lib/session-client";
 import { sendRagTurn, safeRagErrorMessage, type RagCitation } from "../lib/rag-client";
+import { getRuntimeCapabilities, type RuntimeCapability, type RuntimeName } from "../lib/runtime-client";
+import { mapCitationToGraphFocus, type AssistantGraphState, type GraphDocumentRecord, type GraphFocusTarget } from "../lib/knowledge-graph";
+import { createBrowserVoiceInputAdapter, type VoiceInputErrorCode, type VoiceInputState } from "../lib/voice-input";
+import { createBrowserVoiceOutputAdapter, type VoiceOutputState } from "../lib/voice-output";
+import { DEFAULT_VOICE_PREFERENCES, loadVoicePreferences, normalizeVoicePreferences, saveVoicePreferences, type VoicePreferences } from "../lib/voice-preferences";
 import {
   getConversation,
   deleteConversation,
@@ -27,10 +32,15 @@ type ChatMessage = {
   failed?: boolean;
 };
 
+type AssistantStatus = "idle" | "sending" | "focusing" | "answering" | "error";
+
 type ChatWorkspaceProps = {
   documents: DocumentLibraryItem[];
   selectedDocumentIds: string[];
   onSelectionChange: (documentIds: string[]) => void;
+  onSessionStatusChange?: (state: SessionState | { status: "loading" }) => void;
+  onGraphFocusChange?: (target: GraphFocusTarget | null) => void;
+  onAssistantStateChange?: (state: AssistantGraphState) => void;
 };
 
 function newId(): string {
@@ -109,7 +119,45 @@ function restoredChatMessage(message: ConversationMessage): ChatMessage {
   };
 }
 
-export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChange }: ChatWorkspaceProps) {
+function firstGraphFocusTarget(citations: RagCitation[], documents: readonly GraphDocumentRecord[]): GraphFocusTarget | null {
+  return citations.map((citation) => mapCitationToGraphFocus(citation, documents)).find((target): target is GraphFocusTarget => target !== null) ?? null;
+}
+
+function focusTargetFromHistory(messages: ConversationMessage[], documents: readonly GraphDocumentRecord[]): GraphFocusTarget | null {
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const target = firstGraphFocusTarget(restoredCitations(message.metadata) ?? [], documents);
+    if (target) return target;
+  }
+  return null;
+}
+
+function safeVoiceErrorMessage(code: VoiceInputErrorCode): string {
+  switch (code) {
+    case "unsupported": return "Voice input is not supported in this browser.";
+    case "permission-denied": return "Microphone permission was denied. You can continue with typed input.";
+    case "no-speech": return "No speech was detected. Please try again or type your question.";
+    case "timeout": return "Voice input timed out. Please try again or type your question.";
+    case "cancelled": return "Voice input cancelled.";
+    default: return "Voice input could not be completed. Please try again or type your question.";
+  }
+}
+
+function graphStateForVoiceInput(state: VoiceInputState): AssistantGraphState {
+  if (state === "listening" || state === "requesting-permission") return "listening";
+  if (state === "transcribing") return "transcribing";
+  if (state === "error") return "error";
+  return "idle";
+}
+
+function graphStateForVoiceOutput(state: VoiceOutputState): AssistantGraphState {
+  if (state === "speaking") return "speaking";
+  if (state === "paused") return "paused";
+  if (state === "error") return "error";
+  return "idle";
+}
+
+export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChange, onSessionStatusChange, onGraphFocusChange, onAssistantStateChange }: ChatWorkspaceProps) {
   const [session, setSession] = useState<SessionState | { status: "loading" }>({ status: "loading" });
   const [conversationId, setConversationId] = useState<string | undefined>();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -128,7 +176,56 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   const [editingTitle, setEditingTitle] = useState("");
   const [renamingConversationId, setRenamingConversationId] = useState<string | null>(null);
   const [conversationSearch, setConversationSearch] = useState("");
+  const [voiceState, setVoiceState] = useState<VoiceInputState>("unavailable");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [runtimeCapabilities, setRuntimeCapabilities] = useState<RuntimeCapability[]>([]);
+  const [runtimeName, setRuntimeName] = useState<RuntimeName>("native");
+  const [runtimeCapabilitiesError, setRuntimeCapabilitiesError] = useState<string | null>(null);
+  const [assistantStatus, setAssistantStatus] = useState<AssistantStatus>("idle");
+  const [voiceOutputState, setVoiceOutputState] = useState<VoiceOutputState>("unavailable");
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [voicePreferences, setVoicePreferences] = useState<VoicePreferences>(DEFAULT_VOICE_PREFERENCES);
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [browserReady, setBrowserReady] = useState(false);
   const restoredConversationRef = useRef<string | null>(null);
+  const voiceAdapter = useMemo(() => createBrowserVoiceInputAdapter(15000, browserReady), [browserReady]);
+  const voiceOutputAdapter = useMemo(() => createBrowserVoiceOutputAdapter(browserReady), [browserReady]);
+
+  useEffect(() => {
+    setBrowserReady(true);
+  }, []);
+
+  const updateVoicePreferences = (next: VoicePreferences) => {
+    const normalized = normalizeVoicePreferences(next);
+    setVoicePreferences(normalized);
+    saveVoicePreferences(normalized);
+  };
+
+  const updateAssistantStatus = (status: AssistantStatus) => {
+    setAssistantStatus(status);
+    onAssistantStateChange?.(status === "sending" ? "thinking" : status);
+  };
+
+  const stopVoiceOutput = useCallback(() => {
+    voiceOutputAdapter.stop();
+    setSpeakingMessageId(null);
+    setVoiceOutputState(voiceOutputAdapter.supported ? "stopped" : "unavailable");
+    onAssistantStateChange?.("idle");
+  }, [voiceOutputAdapter]);
+
+  const speakAnswer = useCallback((message: ChatMessage) => {
+    if (message.role !== "assistant" || !voiceOutputAdapter.supported) return;
+    stopVoiceOutput();
+    const started = voiceOutputAdapter.speak(message.content, {
+      onStateChange: (state) => {
+        setVoiceOutputState(state);
+        onAssistantStateChange?.(graphStateForVoiceOutput(state));
+        if (state === "idle" || state === "stopped" || state === "error") setSpeakingMessageId(null);
+      },
+      onError: () => setSpeakingMessageId(null),
+    }, voicePreferences);
+    if (started) setSpeakingMessageId(message.id);
+  }, [onAssistantStateChange, stopVoiceOutput, voiceOutputAdapter, voicePreferences]);
 
   const filteredConversationList = useMemo(
     () => conversationList.filter((conversation) => (
@@ -145,6 +242,65 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   useEffect(() => {
     loadSession();
   }, [loadSession]);
+
+  useEffect(() => {
+    const reloadAfterAuth = () => loadSession(true);
+    window.addEventListener("profino:auth-session-changed", reloadAfterAuth);
+    return () => window.removeEventListener("profino:auth-session-changed", reloadAfterAuth);
+  }, [loadSession]);
+
+  useEffect(() => {
+    onSessionStatusChange?.(session);
+  }, [onSessionStatusChange, session]);
+
+  useEffect(() => {
+    setVoiceState(voiceAdapter.supported ? "idle" : "unavailable");
+    return () => voiceAdapter.cancel();
+  }, [voiceAdapter]);
+
+  useEffect(() => {
+    setVoiceOutputState(voiceOutputAdapter.supported ? "idle" : "unavailable");
+    return () => voiceOutputAdapter.stop();
+  }, [voiceOutputAdapter]);
+
+  useEffect(() => {
+    setVoicePreferences(loadVoicePreferences());
+    if (!voiceOutputAdapter.supported) return;
+    const refreshVoices = () => {
+      const voices = voiceOutputAdapter.getVoices();
+      setAvailableVoices(voices);
+      setVoicePreferences((current) => {
+        if (!current.voiceName || voices.some((voice) => voice.name === current.voiceName)) return current;
+        const fallback = { ...current, voiceName: null };
+        saveVoicePreferences(fallback);
+        return fallback;
+      });
+    };
+    refreshVoices();
+    window.speechSynthesis.addEventListener("voiceschanged", refreshVoices);
+    return () => window.speechSynthesis.removeEventListener("voiceschanged", refreshVoices);
+  }, [voiceOutputAdapter]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getRuntimeCapabilities()
+      .then((response) => {
+        if (cancelled) return;
+        setRuntimeCapabilities(response.runtimes);
+        const native = response.runtimes.find((runtime) => runtime.name === "native");
+        const selected = response.runtimes.find((runtime) => runtime.default && runtime.available) ?? native;
+        setRuntimeName(selected?.available ? selected.name : "native");
+        setRuntimeCapabilitiesError(null);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRuntimeCapabilities([]);
+          setRuntimeName("native");
+          setRuntimeCapabilitiesError("Runtime availability could not be loaded. ProfIno Native remains selected.");
+        }
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   const refreshConversationList = useCallback(async () => {
     setLoadingConversationList(true);
@@ -164,6 +320,20 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   }, [refreshConversationList, session.status]);
 
   useEffect(() => {
+    const handlePrivacyDeletion = () => {
+      clearStoredConversationId();
+      restoredConversationRef.current = null;
+      setConversationId(undefined);
+      setMessages([]);
+      onSelectionChange([]);
+      onGraphFocusChange?.(null);
+      stopVoiceOutput();
+    };
+    window.addEventListener("profino:privacy-data-deleted", handlePrivacyDeletion);
+    return () => window.removeEventListener("profino:privacy-data-deleted", handlePrivacyDeletion);
+  }, [onGraphFocusChange, onSelectionChange, stopVoiceOutput]);
+
+  useEffect(() => {
     if (session.status !== "active" || typeof window === "undefined") return;
     const storedConversationId = readStoredConversationId();
     if (!storedConversationId || !UUID_PATTERN.test(storedConversationId)) {
@@ -172,6 +342,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
     }
     if (restoredConversationRef.current === storedConversationId) return;
     restoredConversationRef.current = storedConversationId;
+    stopVoiceOutput();
     setRestoringConversation(true);
 
     let cancelled = false;
@@ -185,6 +356,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
             .filter((message): message is typeof message & { role: "user" | "assistant" } => message.role === "user" || message.role === "assistant")
           .map(restoredChatMessage),
         );
+        onGraphFocusChange?.(focusTargetFromHistory(history.messages, documents));
         const validSelection = selectedDocumentIds.filter((id) =>
           documents.some((document) => document.id === id && document.status === "ready"),
         );
@@ -198,6 +370,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           restoredConversationRef.current = null;
           setConversationId(undefined);
           setMessages([]);
+          onGraphFocusChange?.(null);
           return;
         }
         restoredConversationRef.current = null;
@@ -207,10 +380,12 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
     return () => {
       cancelled = true;
     };
-  }, [documents, onSelectionChange, restoreAttempt, selectedDocumentIds, session.status]);
+  }, [documents, onGraphFocusChange, onSelectionChange, restoreAttempt, selectedDocumentIds, session.status, stopVoiceOutput]);
 
   const sessionLabel = useMemo(() => {
-    if (session.status === "active") return "Anonymous session active";
+    if (session.status === "active") {
+      return session.session.is_anonymous === false ? "Permanent session active" : "Anonymous session active";
+    }
     if (session.status === "loading") return "Preparing private session…";
     if (session.status === "provider-unavailable") return "Session provider unavailable";
     return "Session needs attention";
@@ -221,13 +396,50 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
     await send(query, true);
   };
 
+  const startVoiceInput = () => {
+    if (!voiceAdapter.supported) {
+      setVoiceState("unavailable");
+      setVoiceError(safeVoiceErrorMessage("unsupported"));
+      return;
+    }
+    if (voiceState === "listening" || voiceState === "requesting-permission" || voiceState === "transcribing") {
+      voiceAdapter.stop();
+      return;
+    }
+    setVoiceError(null);
+    voiceAdapter.start({
+      onStateChange: (state) => {
+        setVoiceState(state);
+        onAssistantStateChange?.(graphStateForVoiceInput(state));
+      },
+      onTranscript: (transcript) => setQuery(transcript.slice(0, 4000)),
+      onError: ({ code }) => {
+        setVoiceError(safeVoiceErrorMessage(code));
+        onAssistantStateChange?.("error");
+      },
+    });
+  };
+
+  const cancelVoiceInput = () => {
+    voiceAdapter.cancel();
+    setVoiceState(voiceAdapter.supported ? "idle" : "unavailable");
+    setVoiceError(null);
+  };
+
   const send = async (value: string, addUserMessage: boolean) => {
     const normalized = value.trim();
     if (!normalized || sending || session.status !== "active") return;
 
+    stopVoiceOutput();
+    stopVoiceOutput();
     setSending(true);
+    updateAssistantStatus("sending");
     setError(null);
     setFailedQuery(null);
+    if (voiceState !== "idle" && voiceState !== "unavailable") {
+      voiceAdapter.cancel();
+      setVoiceState(voiceAdapter.supported ? "idle" : "unavailable");
+    }
     if (addUserMessage) {
       setMessages((current) => [...current, { id: newId(), role: "user", content: normalized }]);
       setQuery("");
@@ -240,6 +452,8 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
         document_ids: selectedDocumentIds,
         mode: "hybrid",
         top_k: 8,
+        runtime: runtimeName === "educational_tree" ? "native" : runtimeName,
+        ...(runtimeName === "educational_tree" ? { rag_mode: "educational_tree" as const } : {}),
       });
       setConversationId(response.conversation_id);
       restoredConversationRef.current = response.conversation_id;
@@ -263,7 +477,11 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
         });
         return next;
       });
+      updateAssistantStatus(response.answer.citations.length > 0 ? "focusing" : "answering");
+      onGraphFocusChange?.(firstGraphFocusTarget(response.answer.citations, documents));
+      updateAssistantStatus("answering");
     } catch (requestError) {
+      updateAssistantStatus("error");
       setError(safeRagErrorMessage(requestError));
       setFailedQuery(normalized);
       if (addUserMessage) {
@@ -281,6 +499,8 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
 
   const startNewConversation = () => {
     if (sending) return;
+    cancelVoiceInput();
+    stopVoiceOutput();
     setConversationId(undefined);
     if (typeof window !== "undefined") {
       clearStoredConversationId();
@@ -290,11 +510,15 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
     setQuery("");
     setError(null);
     setFailedQuery(null);
+    setRuntimeName("native");
+    updateAssistantStatus("idle");
     onSelectionChange([]);
+    onGraphFocusChange?.(null);
   };
 
   const openConversation = async (id: string) => {
     if (sending || restoringConversation) return;
+    stopVoiceOutput();
     setRestoringConversation(true);
     setError(null);
     try {
@@ -307,6 +531,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           .filter((message): message is typeof message & { role: "user" | "assistant" } => message.role === "user" || message.role === "assistant")
           .map(restoredChatMessage),
       );
+      onGraphFocusChange?.(focusTargetFromHistory(history.messages, documents));
       const validSelection = selectedDocumentIds.filter((selectedId) =>
         documents.some((document) => document.id === selectedId && document.status === "ready"),
       );
@@ -317,6 +542,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
         restoredConversationRef.current = null;
         setConversationId(undefined);
         setMessages([]);
+        onGraphFocusChange?.(null);
         setConversationList((current) => current.filter((conversation) => conversation.id !== id));
       }
       setError(safeConversationErrorMessage(requestError));
@@ -333,6 +559,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
     }
 
     setDeletingConversationId(id);
+    stopVoiceOutput();
     setConversationListError(null);
     try {
       await deleteConversation(id);
@@ -347,6 +574,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
         setError(null);
         setFailedQuery(null);
         onSelectionChange([]);
+        onGraphFocusChange?.(null);
       }
     } catch (requestError) {
       if (isUnavailableConversationError(requestError)) {
@@ -361,6 +589,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           setError(null);
           setFailedQuery(null);
           onSelectionChange([]);
+          onGraphFocusChange?.(null);
         }
       } else {
         setConversationListError(safeConversationDeleteErrorMessage(requestError));
@@ -395,6 +624,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           setError(null);
           setFailedQuery(null);
           onSelectionChange([]);
+          onGraphFocusChange?.(null);
         }
       } else {
         setConversationListError(safeConversationRenameErrorMessage(requestError));
@@ -405,36 +635,56 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   };
 
   return (
-    <section className="mt-10 min-w-0 grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]" aria-label="ProfIno chat workspace">
-      <div className="overflow-hidden rounded-2xl border border-white/10 bg-slate-950/70 shadow-2xl shadow-violet-950/20">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-5 py-4">
+    <section id="research-workspace" className="mt-0 min-w-0 scroll-mt-6 grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]" aria-label="ProfIno chat workspace">
+      <div className="overflow-hidden rounded-2xl border border-white/[0.1] bg-slate-950/55 shadow-2xl shadow-black/20">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-white/[0.02] px-5 py-4 sm:px-6">
           <div>
-            <p className="text-xs font-medium uppercase tracking-[0.22em] text-violet-300">Research workspace</p>
-            <h2 className="mt-1 text-lg font-semibold text-white">Ask ProfIno</h2>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-cyan-300">Conversation</p>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight text-white">Ask ProfIno</h2>
+            <p className="mt-1 text-xs text-slate-500">A focused space for grounded thinking</p>
           </div>
           <button
             type="button"
             onClick={startNewConversation}
             disabled={sending || restoringConversation}
-            className="rounded-lg border border-cyan/30 px-3 py-2 text-sm text-cyan-100 transition hover:border-cyan/70 hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-lg border border-cyan/25 bg-cyan/[0.04] px-3 py-2 text-sm text-cyan-100 transition hover:border-cyan/60 hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-40"
           >
             New conversation
           </button>
         </header>
 
-        <div className="min-h-[360px] space-y-4 px-5 py-5" aria-live="polite">
+        <div className="min-h-[390px] space-y-4 px-4 py-5 sm:px-6" aria-live="polite">
           {messages.length === 0 ? (
             <div className="flex min-h-[300px] items-center justify-center text-center">
-              <div className="max-w-sm">
-                <p className="text-base font-medium text-slate-200">Start with a research question</p>
+              <div className="max-w-sm rounded-2xl border border-white/[0.06] bg-white/[0.02] px-6 py-8">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-cyan/20 bg-cyan/10 text-cyan-200">✦</div>
+                <p className="mt-4 text-base font-medium text-slate-200">Start with a research question</p>
                 <p className="mt-2 text-sm leading-6 text-slate-400">ProfIno will use the available indexed context and show safe source references when they exist.</p>
               </div>
             </div>
           ) : (
-            messages.map((message) => <MessageCard key={message.id} message={message} />)
+            messages.map((message) => (
+              <MessageCard
+                key={message.id}
+                message={message}
+                voiceOutputState={message.id === speakingMessageId ? voiceOutputState : "idle"}
+                onSpeak={message.role === "assistant" ? () => speakAnswer(message) : undefined}
+                onPause={message.id === speakingMessageId ? () => voiceOutputAdapter.pause() : undefined}
+                onResume={message.id === speakingMessageId ? () => voiceOutputAdapter.resume() : undefined}
+                onStop={message.id === speakingMessageId ? stopVoiceOutput : undefined}
+                voiceOutputSupported={voiceOutputAdapter.supported}
+                voiceOutputEnabled={voicePreferences.enabled}
+              />
+            ))
           )}
           {restoringConversation && <p className="text-sm text-cyan-200" role="status">Restoring your conversation…</p>}
           {sending && <p className="text-sm text-cyan-200" role="status">ProfIno is thinking…</p>}
+          <p id="profino-assistant-status" className="sr-only" role="status" aria-live="polite">
+            {assistantStatus === "sending" && "Sending your question."}
+            {assistantStatus === "focusing" && "Focusing on supporting sources."}
+            {assistantStatus === "answering" && "Answer ready."}
+            {assistantStatus === "error" && "The request failed safely."}
+          </p>
         </div>
 
         {error && (
@@ -461,7 +711,69 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           </div>
         )}
 
-        <form onSubmit={submit} className="border-t border-white/10 p-4">
+        <form onSubmit={submit} className="border-t border-white/[0.08] bg-white/[0.015] p-4 sm:p-5">
+          <details className="mb-3 rounded-lg border border-white/10 bg-slate-950/40 px-3 py-2">
+            <summary className="cursor-pointer text-xs font-medium text-slate-300 outline-none focus-visible:text-cyan-100">Voice playback settings</summary>
+            <div className="mt-3 grid gap-3 text-xs text-slate-400 sm:grid-cols-2" aria-label="Voice playback settings">
+              <label className="flex items-center gap-2 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={voicePreferences.enabled}
+                  onChange={(event) => updateVoicePreferences({ ...voicePreferences, enabled: event.target.checked })}
+                  disabled={!voiceOutputAdapter.supported}
+                />
+                <span>Enable optional speech playback</span>
+              </label>
+              <label className="grid gap-1">
+                <span>Browser voice</span>
+                <select
+                  value={voicePreferences.voiceName ?? ""}
+                  onChange={(event) => updateVoicePreferences({ ...voicePreferences, voiceName: event.target.value || null })}
+                  disabled={!voiceOutputAdapter.supported || availableVoices.length === 0}
+                  className="rounded border border-white/10 bg-slate-950 px-2 py-1.5 text-slate-200 disabled:opacity-50"
+                >
+                  <option value="">Browser default</option>
+                  {availableVoices.map((voice) => <option key={`${voice.name}-${voice.lang}`} value={voice.name}>{voice.name} ({voice.lang})</option>)}
+                </select>
+                {voiceOutputAdapter.supported && availableVoices.length === 0 && <span role="status">Waiting for browser voices…</span>}
+              </label>
+              <label className="grid gap-1">Rate <input type="range" min="0.5" max="2" step="0.1" value={voicePreferences.rate} onChange={(event) => updateVoicePreferences({ ...voicePreferences, rate: Number(event.target.value) })} disabled={!voiceOutputAdapter.supported} aria-label="Speech rate" /></label>
+              <label className="grid gap-1">Pitch <input type="range" min="0" max="2" step="0.1" value={voicePreferences.pitch} onChange={(event) => updateVoicePreferences({ ...voicePreferences, pitch: Number(event.target.value) })} disabled={!voiceOutputAdapter.supported} aria-label="Speech pitch" /></label>
+              <label className="grid gap-1">Volume <input type="range" min="0" max="1" step="0.1" value={voicePreferences.volume} onChange={(event) => updateVoicePreferences({ ...voicePreferences, volume: Number(event.target.value) })} disabled={!voiceOutputAdapter.supported} aria-label="Speech volume" /></label>
+              <span className="sm:col-span-2" role="status" aria-live="polite">{!voiceOutputAdapter.supported ? "Speech synthesis is unavailable in this browser." : voicePreferences.enabled ? "Speech starts only when you choose Speak answer." : "Speech playback is disabled."}</span>
+            </div>
+          </details>
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <label htmlFor="profino-runtime" className="text-xs font-medium uppercase tracking-[0.16em] text-slate-400">Runtime</label>
+            <select
+              id="profino-runtime"
+              value={runtimeName}
+              onChange={(event) => setRuntimeName(event.target.value as RuntimeName)}
+              disabled={sending || restoringConversation}
+              aria-describedby="profino-runtime-status"
+              className="rounded-lg border border-white/10 bg-slate-950/80 px-3 py-2 text-xs text-slate-100 outline-none transition focus:border-cyan/60 focus:ring-2 focus:ring-cyan/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <option value="native">ProfIno Native</option>
+              {(() => {
+                const educational = runtimeCapabilities.find((runtime) => runtime.name === "educational_tree");
+                const anything = runtimeCapabilities.find((runtime) => runtime.name === "anythingllm");
+                return (
+                  <>
+                    <option value="educational_tree" disabled={!educational?.available}>
+                      Educational Professor{educational?.available ? "" : " — unavailable"}
+                    </option>
+                    <option value="anythingllm" disabled={!anything?.available}>
+                      AnythingLLM{anything?.available ? "" : " — unavailable"}
+                    </option>
+                  </>
+                );
+              })()}
+              <option value="hybrid" disabled>Hybrid — not available yet</option>
+            </select>
+            <span id="profino-runtime-status" className="text-xs text-slate-500" role="status" aria-live="polite">
+              {runtimeCapabilitiesError ?? (runtimeName === "native" ? "Available" : "Selected runtime")}
+            </span>
+          </div>
           <label htmlFor="profino-question" className="sr-only">Ask a question</label>
           <div className="flex items-end gap-3">
             <textarea
@@ -480,16 +792,24 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
               disabled={sending || session.status !== "active"}
               className="min-h-[52px] min-w-0 flex-1 resize-y rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-cyan/60 focus:ring-2 focus:ring-cyan/20 disabled:cursor-not-allowed disabled:opacity-50"
             />
+            <button type="button" onClick={startVoiceInput} disabled={sending || session.status !== "active" || voiceState === "unavailable"} aria-label={voiceState === "listening" || voiceState === "requesting-permission" || voiceState === "transcribing" ? "Stop voice input" : "Start voice input"} className={`rounded-xl border px-3 py-3 text-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${voiceState === "listening" || voiceState === "transcribing" ? "border-rose-300/40 bg-rose-400/10 text-rose-100" : "border-cyan/30 text-cyan-100 hover:bg-cyan/10"}`}>
+              {voiceState === "listening" || voiceState === "requesting-permission" || voiceState === "transcribing" ? "Stop" : "Voice"}
+            </button>
+            {(voiceState === "listening" || voiceState === "requesting-permission" || voiceState === "transcribing") && <button type="button" onClick={cancelVoiceInput} aria-label="Cancel voice input" className="rounded-xl border border-white/15 px-3 py-3 text-sm text-slate-300 hover:bg-white/10">Cancel</button>}
             <button type="submit" disabled={sending || !query.trim() || session.status !== "active"} className="rounded-xl bg-cyan px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan/80 disabled:cursor-not-allowed disabled:opacity-40">
               {sending ? "Sending…" : "Send"}
             </button>
           </div>
-          <p className="mt-2 text-xs text-slate-500">Enter to send · Shift+Enter for a new line</p>
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+            <span>Enter to send · Shift+Enter for a new line</span>
+            {voiceState !== "unavailable" && voiceState !== "idle" && <span role="status" aria-live="polite">Voice: {voiceState.replace("-", " ")}. Review the transcript before sending.</span>}
+            {voiceError && <span role="alert" className="text-rose-200">{voiceError}</span>}
+          </div>
         </form>
       </div>
 
       <aside className="space-y-4">
-        <div className="rounded-2xl border border-white/10 bg-panel/80 p-5">
+        <div className="surface p-5">
           <p className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">Session</p>
           <div className="mt-3 flex items-center gap-2 text-sm text-slate-200">
             <span className={`h-2 w-2 rounded-full ${session.status === "active" ? "bg-emerald-300" : "bg-amber-300"}`} />
@@ -500,7 +820,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
             <button type="button" onClick={() => loadSession(true)} className="mt-4 rounded-md border border-cyan/30 px-3 py-2 text-sm text-cyan-100 hover:bg-cyan/10">Retry session</button>
           )}
         </div>
-        <div className="rounded-2xl border border-white/10 bg-panel/80 p-5" aria-label="Conversation history">
+        <div id="conversation-history" className="surface scroll-mt-6 p-5" aria-label="Conversation history">
           <p className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">Conversation history</p>
           <div className="mt-3 flex items-center gap-2">
             <label htmlFor="conversation-history-search" className="sr-only">Search conversation history</label>
@@ -617,11 +937,40 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   );
 }
 
-function MessageCard({ message }: { message: ChatMessage }) {
+function MessageCard({
+  message,
+  voiceOutputState,
+  voiceOutputSupported,
+  voiceOutputEnabled,
+  onSpeak,
+  onPause,
+  onResume,
+  onStop,
+}: {
+  message: ChatMessage;
+  voiceOutputState: VoiceOutputState;
+  voiceOutputSupported: boolean;
+  voiceOutputEnabled: boolean;
+  onSpeak?: () => void;
+  onPause?: () => void;
+  onResume?: () => void;
+  onStop?: () => void;
+}) {
   return (
     <article className={`rounded-xl border px-4 py-3 ${message.role === "user" ? "ml-8 border-violet-300/20 bg-violet-400/10" : "mr-8 border-cyan/15 bg-cyan/5"}`}>
       <p className="mb-1 text-xs font-medium uppercase tracking-[0.16em] text-slate-500">{message.role === "user" ? "You" : "ProfIno"}</p>
       <p className="whitespace-pre-wrap text-sm leading-7 text-slate-200">{message.content}</p>
+      {message.role === "assistant" && (
+        <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Voice answer controls">
+          <button type="button" onClick={onSpeak} disabled={!voiceOutputSupported || !voiceOutputEnabled || voiceOutputState === "preparing" || voiceOutputState === "speaking" || voiceOutputState === "paused"} aria-label="Speak answer" className="rounded-md border border-cyan/30 px-2 py-1 text-xs text-cyan-100 transition hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-40">Speak answer</button>
+          {voiceOutputState === "speaking" && <button type="button" onClick={onPause} aria-label="Pause answer speech" className="rounded-md border border-white/15 px-2 py-1 text-xs text-slate-200 hover:bg-white/10">Pause</button>}
+          {voiceOutputState === "paused" && <button type="button" onClick={onResume} aria-label="Resume answer speech" className="rounded-md border border-white/15 px-2 py-1 text-xs text-slate-200 hover:bg-white/10">Resume</button>}
+          {(voiceOutputState === "speaking" || voiceOutputState === "paused" || voiceOutputState === "preparing") && <button type="button" onClick={onStop} aria-label="Stop answer speech" className="rounded-md border border-rose-200/30 px-2 py-1 text-xs text-rose-100 hover:bg-rose-400/10">Stop</button>}
+          <span className="text-xs text-slate-500" role="status" aria-live="polite">
+            {voiceOutputState === "unavailable" ? "Speech unavailable" : !voiceOutputEnabled ? "Speech disabled" : voiceOutputState === "error" ? "Speech could not be started" : voiceOutputState === "speaking" ? "Speaking" : voiceOutputState === "paused" ? "Speech paused" : "Text answer is authoritative"}
+          </span>
+        </div>
+      )}
       {message.failed && <p className="mt-2 text-xs text-rose-200">Not delivered</p>}
       {message.citations && message.citations.length > 0 && (
         <div className="mt-4 border-t border-white/10 pt-3">

@@ -331,4 +331,16 @@ def create_llm_gateway(settings, *, quota_service: QuotaService | None = None) -
             timeout_seconds=settings.llm_request_timeout_seconds,
             quota_service=quota_service,
         )
+    if settings.llm_provider == "luna":
+        from .luna import LunaLLMGateway
+
+        if settings.luna_api_key is None:
+            raise UnsupportedLLMModel("The Luna provider requires a server-side API key.")
+        return LunaLLMGateway(
+            api_key=settings.luna_api_key,
+            model=settings.llm_model,
+            base_url=settings.luna_endpoint,
+            timeout_seconds=settings.llm_request_timeout_seconds,
+            quota_service=quota_service,
+        )
     raise UnsupportedLLMModel("No adapter is registered for the configured LLM provider.")

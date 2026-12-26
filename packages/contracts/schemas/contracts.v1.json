@@ -229,6 +229,29 @@
         }
       }
     },
+    "RuntimeCapability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "display_label", "configured", "enabled", "available", "default"],
+      "properties": {
+        "name": { "enum": ["native", "anythingllm", "hybrid", "educational_tree"] },
+        "display_label": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "configured": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "available": { "type": "boolean" },
+        "default": { "type": "boolean" },
+        "reason": { "enum": ["not_configured", "incomplete_configuration", "invalid_configuration", "not_implemented", null] }
+      }
+    },
+    "RuntimeCapabilitiesResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtimes", "request_id"],
+      "properties": {
+        "runtimes": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "#/$defs/RuntimeCapability" } },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
     "AnonymousSessionResponse": {
       "type": "object",
       "additionalProperties": false,
@@ -256,11 +279,21 @@
     "ProfileResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "created_at", "updated_at"],
+      "required": ["created_at", "updated_at"],
       "properties": {
-        "id": { "$ref": "#/$defs/UserId" },
         "display_name": { "type": ["string", "null"], "maxLength": 120 },
         "avatar_url": { "type": ["string", "null"], "maxLength": 2048, "format": "uri" },
+        "usage_type": { "enum": ["personal", "team"], "default": "personal" },
+        "role": { "enum": ["student", "developer", "researcher", "teacher", "other"], "default": "student" },
+        "field": { "enum": ["development", "data", "ai", "cybersecurity", "web", "backend", "other"], "default": "other" },
+        "current_level": { "enum": ["beginner", "intermediate", "advanced", "unknown"], "default": "unknown" },
+        "subjects": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 64 } },
+        "learning_goals": { "type": "array", "maxItems": 5, "items": { "type": "string", "maxLength": 240 } },
+        "preferred_language": { "type": "string", "minLength": 2, "maxLength": 32, "default": "en" },
+        "explanation_style": { "enum": ["clear", "conversational", "technical", "socratic", "concise"], "default": "clear" },
+        "available_study_time_minutes": { "type": ["integer", "null"], "minimum": 0, "maximum": 1440 },
+        "learning_preferences": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 64 } },
+        "onboarding_completed": { "type": "boolean", "default": false },
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       }
@@ -270,7 +303,245 @@
       "additionalProperties": false,
       "properties": {
         "display_name": { "type": ["string", "null"], "maxLength": 120 },
-        "avatar_url": { "type": ["string", "null"], "maxLength": 2048, "format": "uri" }
+        "avatar_url": { "type": ["string", "null"], "maxLength": 2048, "format": "uri" },
+        "usage_type": { "enum": ["personal", "team"] },
+        "role": { "enum": ["student", "developer", "researcher", "teacher", "other"] },
+        "field": { "enum": ["development", "data", "ai", "cybersecurity", "web", "backend", "other"] },
+        "current_level": { "enum": ["beginner", "intermediate", "advanced", "unknown"] },
+        "subjects": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 64 } },
+        "learning_goals": { "type": "array", "maxItems": 5, "items": { "type": "string", "maxLength": 240 } },
+        "preferred_language": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "explanation_style": { "enum": ["clear", "conversational", "technical", "socratic", "concise"] },
+        "available_study_time_minutes": { "type": ["integer", "null"], "minimum": 0, "maximum": 1440 },
+        "learning_preferences": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 64 } },
+        "onboarding_completed": { "type": "boolean" }
+      }
+    },
+    "CommunicationPreferencesResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["updated_at"],
+      "properties": {
+        "newsletter_opt_in": { "type": "boolean", "default": false },
+        "learning_updates_opt_in": { "type": "boolean", "default": false },
+        "product_updates_opt_in": { "type": "boolean", "default": false },
+        "preferred_language": { "type": "string", "minLength": 2, "maxLength": 32, "default": "en" },
+        "update_frequency": { "enum": ["weekly", "monthly"], "default": "monthly" },
+        "consent_updated_at": { "type": ["string", "null"], "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "CommunicationPreferencesUpdateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "newsletter_opt_in": { "type": "boolean" },
+        "learning_updates_opt_in": { "type": "boolean" },
+        "product_updates_opt_in": { "type": "boolean" },
+        "preferred_language": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "update_frequency": { "enum": ["weekly", "monthly"] }
+      }
+    },
+    "RoadmapProgressResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roadmap_id", "node_id", "status", "updated_at"],
+      "properties": {
+        "roadmap_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "node_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "enum": ["not_started", "studying", "completed", "needs_review"] },
+        "confidence_level": { "type": ["string", "null"], "enum": ["low", "medium", "high", null] },
+        "private_note": { "type": ["string", "null"], "maxLength": 500 },
+        "started_at": { "type": ["string", "null"], "format": "date-time" },
+        "completed_at": { "type": ["string", "null"], "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "RoadmapProgressListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roadmap_id", "progress", "request_id"],
+      "properties": {
+        "roadmap_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "progress": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/RoadmapProgressResponse" } },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "RoadmapProgressUpdateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["not_started", "studying", "completed", "needs_review"], "default": "not_started" },
+        "confidence_level": { "type": ["string", "null"], "enum": ["low", "medium", "high", null] },
+        "private_note": { "type": ["string", "null"], "maxLength": 500 },
+        "private_label": { "type": ["string", "null"], "maxLength": 64 }
+      }
+    },
+    "RoadmapProgressResetResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "roadmap_id", "node_id", "request_id"],
+      "properties": {
+        "status": { "const": "reset" },
+        "roadmap_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "node_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "PersonalizedRoadmapRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selected_subject": { "type": ["string", "null"], "maxLength": 80 },
+        "learning_goal": { "type": ["string", "null"], "maxLength": 240 },
+        "available_time_minutes": { "type": ["integer", "null"], "minimum": 0, "maximum": 1440 },
+        "free_only": { "type": "boolean", "default": true }
+      }
+    },
+    "PersonalizedRoadmapResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roadmap", "request_id"],
+      "properties": {
+        "roadmap": { "type": "object" },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "ResourceSearchResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "provider", "canonical_url", "resource_type", "description", "verification_status", "embed_eligibility", "source_attribution", "source_name"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 96 },
+        "canonical_url": { "type": "string", "minLength": 1, "maxLength": 2048, "format": "uri" },
+        "resource_type": { "enum": ["course", "documentation", "lecture", "tutorial", "video", "exercise", "book", "other"] },
+        "instructor_or_channel": { "type": ["string", "null"], "maxLength": 160 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "free_access_evidence": { "type": ["object", "null"] },
+        "verification_status": { "enum": ["verified", "partially_verified", "unavailable"] },
+        "embed_eligibility": { "enum": ["allowed", "not_allowed", "unknown"] },
+        "source_attribution": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "source_name": { "enum": ["youtube", "official_documentation", "university_open_course", "learning_platform"] },
+        "embed_url": { "type": ["string", "null"], "maxLength": 2048, "format": "uri" }
+      }
+    },
+    "ResourceSearchRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "subject": { "type": ["string", "null"], "maxLength": 128 },
+        "level": { "type": ["string", "null"], "maxLength": 64 },
+        "language": { "type": "string", "minLength": 2, "maxLength": 32, "default": "en" },
+        "resource_type": { "enum": ["course", "documentation", "lecture", "tutorial", "video", "exercise", "book", "other", null] },
+        "source": { "enum": ["youtube", "official_documentation", "university_open_course", "learning_platform", null] },
+        "free_only": { "type": "boolean", "default": true },
+        "max_results": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 }
+      }
+    },
+    "ResourceSearchResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resources", "connector_state", "request_id"],
+      "properties": {
+        "resources": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/ResourceSearchResource" } },
+        "connector_state": { "enum": ["disabled", "configured", "unavailable", "rate_limited", "verified", "failed"] },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "ResourceSourceCapability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_name", "display_label", "source_category", "configured", "enabled", "available", "requires_api_key"],
+      "properties": {
+        "source_name": { "enum": ["youtube", "official_documentation", "university_open_course", "learning_platform"] },
+        "display_label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "source_category": { "enum": ["approved_youtube", "official_documentation", "university", "recognized_education_platform"] },
+        "configured": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "available": { "type": "boolean" },
+        "requires_api_key": { "type": "boolean" },
+        "reason": { "enum": ["not_configured", "not_implemented", "temporarily_unavailable", "invalid_configuration", null] }
+      }
+    },
+    "ResourceSourceCapabilitiesResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources", "request_id"],
+      "properties": {
+        "sources": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "#/$defs/ResourceSourceCapability" } },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "SavedLearningResourceCreateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "provider", "canonical_url", "resource_type", "description", "verification_status", "source_attribution"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 96 },
+        "canonical_url": { "type": "string", "minLength": 1, "maxLength": 2048, "format": "uri" },
+        "resource_type": { "enum": ["course", "documentation", "lecture", "tutorial", "video", "exercise", "book", "other"] },
+        "subject": { "type": ["string", "null"], "maxLength": 128 },
+        "level": { "type": ["string", "null"], "maxLength": 64 },
+        "language": { "type": "string", "minLength": 2, "maxLength": 32, "default": "en" },
+        "instructor_or_author": { "type": ["string", "null"], "maxLength": 160 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "free_access_evidence": { "type": ["object", "null"] },
+        "verification_status": { "enum": ["verified", "partially_verified"] },
+        "source_attribution": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "embed_eligibility": { "enum": ["allowed", "not_allowed", "unknown"], "default": "unknown" },
+        "embed_url": { "type": ["string", "null"], "maxLength": 2048, "format": "uri" },
+        "roadmap_node_id": { "type": ["string", "null"], "maxLength": 64 },
+        "private_note": { "type": ["string", "null"], "maxLength": 500 }
+      }
+    },
+    "SavedLearningResourceUpdateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "private_note": { "type": ["string", "null"], "maxLength": 500 },
+        "roadmap_node_id": { "type": ["string", "null"], "maxLength": 64 },
+        "private_label": { "type": ["string", "null"], "maxLength": 64 }
+      }
+    },
+    "SavedLearningResourceResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "provider", "canonical_url", "resource_type", "language", "description", "free_access_evidence", "verification_status", "source_attribution", "embed_eligibility", "saved_at", "updated_at", "request_id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 96 },
+        "canonical_url": { "type": "string", "minLength": 1, "maxLength": 2048, "format": "uri" },
+        "resource_type": { "enum": ["course", "documentation", "lecture", "tutorial", "video", "exercise", "book", "other"] },
+        "subject": { "type": ["string", "null"], "maxLength": 128 },
+        "level": { "type": ["string", "null"], "maxLength": 64 },
+        "language": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "instructor_or_author": { "type": ["string", "null"], "maxLength": 160 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "free_access_evidence": { "type": "object" },
+        "verification_status": { "enum": ["verified", "partially_verified"] },
+        "source_attribution": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "embed_eligibility": { "enum": ["allowed", "not_allowed", "unknown"] },
+        "embed_url": { "type": ["string", "null"], "maxLength": 2048, "format": "uri" },
+        "roadmap_node_id": { "type": ["string", "null"], "maxLength": 64 },
+        "private_note": { "type": ["string", "null"], "maxLength": 500 },
+        "private_label": { "type": ["string", "null"], "maxLength": 64 },
+        "saved_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "request_id": { "$ref": "#/$defs/RequestId" }
+      }
+    },
+    "SavedLearningResourceListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resources", "request_id"],
+      "properties": {
+        "resources": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/SavedLearningResourceResponse" } },
+        "request_id": { "$ref": "#/$defs/RequestId" }
       }
     },
     "DocumentResponse": {
@@ -561,6 +832,8 @@
         "top_k": { "type": "integer", "minimum": 1, "maximum": 20 },
         "min_score": { "type": "number", "minimum": 0, "maximum": 1 },
         "mode": { "$ref": "#/$defs/RetrievalSearchMode" }
+        ,"runtime": { "type": ["string", "null"], "enum": ["native", "anythingllm", "hybrid", null] }
+        ,"rag_mode": { "type": ["string", "null"], "enum": ["native", "educational_tree", null] }
       }
     },
     "RAGCitationReference": {

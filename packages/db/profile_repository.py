@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 from uuid import UUID
+from time import monotonic
+import logging
 
 import httpx
 
@@ -13,6 +15,10 @@ from packages.domain.profile import (
     ProfileRecord,
     ProfileRepository,
 )
+from packages.db.deletion_diagnostics import emit_deletion_diagnostic
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 ProfileClientBuilder = Callable[[str], Any]
@@ -38,6 +44,13 @@ def _row_from_response(response: Any) -> ProfileRecord | None:
         return ProfileRecord.model_validate(dict(data))
     except Exception:
         raise ProfileProviderUnavailable("Profile persistence provider returned an invalid row.") from None
+
+
+def _response_has_row(response: Any) -> bool:
+    data = getattr(response, "data", None)
+    if isinstance(data, list):
+        return bool(data)
+    return data is not None
 
 
 def _build_supabase_profile_client(settings: Any, access_token: str) -> Any:
@@ -70,7 +83,12 @@ def _build_supabase_profile_client(settings: Any, access_token: str) -> Any:
 class SupabaseProfileRepository:
     """RLS-bound profile repository using the caller's access token."""
 
-    _columns = "id,display_name,avatar_url,created_at,updated_at"
+    _columns = (
+        "id,display_name,avatar_url,usage_type,role,study_field,current_level,"
+        "subjects,learning_goals,preferred_language,explanation_style,"
+        "available_study_time_minutes,learning_preferences,onboarding_completed,"
+        "created_at,updated_at"
+    )
 
     def __init__(self, settings: Any, *, client_builder: ProfileClientBuilder | None = None) -> None:
         self._settings = settings
@@ -105,7 +123,7 @@ class SupabaseProfileRepository:
     def update(
         self,
         user_id: UUID,
-        changes: Mapping[str, str | None],
+        changes: Mapping[str, object],
         *,
         access_token: str | None = None,
     ) -> ProfileRecord | None:
@@ -123,6 +141,55 @@ class SupabaseProfileRepository:
         except ProfileProviderUnavailable:
             raise
         except Exception as exc:
+            raise _safe_provider_error(exc) from None
+
+    def create(self, profile: ProfileRecord, *, access_token: str | None = None) -> ProfileRecord:
+        client = self._client(access_token)
+        try:
+            response = (
+                client.table("profiles")
+                .insert(profile.model_dump(mode="json", exclude={"created_at", "updated_at"}))
+                .select(self._columns)
+                .maybe_single()
+                .execute()
+            )
+            return _row_from_response(response) or profile
+        except ProfileProviderUnavailable:
+            raise
+        except Exception as exc:
+            raise _safe_provider_error(exc) from None
+
+    def delete(self, user_id: UUID, *, access_token: str | None = None, request_id: str = "privacy-delete") -> bool:
+        client = self._client(access_token)
+        started = monotonic()
+        try:
+            current = (
+                client.table("profiles")
+                .select("id")
+                .eq("id", str(user_id))
+                .maybe_single()
+                .execute()
+            )
+            if not _response_has_row(current):
+                emit_deletion_diagnostic(_LOGGER, category="profile", request_id=request_id, duration_ms=int((monotonic() - started) * 1000), response=current, affected_rows=False)
+                return False
+            deleted = client.table("profiles").delete().eq("id", str(user_id)).execute()
+            remaining = (
+                client.table("profiles")
+                .select("id")
+                .eq("id", str(user_id))
+                .maybe_single()
+                .execute()
+            )
+            if _response_has_row(remaining):
+                emit_deletion_diagnostic(_LOGGER, category="profile", request_id=request_id, duration_ms=int((monotonic() - started) * 1000), response=deleted, affected_rows=False)
+                raise ProfileProviderUnavailable("Profile deletion was not confirmed.")
+            emit_deletion_diagnostic(_LOGGER, category="profile", request_id=request_id, duration_ms=int((monotonic() - started) * 1000), response=deleted, affected_rows=True)
+            return True
+        except ProfileProviderUnavailable:
+            raise
+        except Exception as exc:
+            emit_deletion_diagnostic(_LOGGER, category="profile", request_id=request_id, duration_ms=int((monotonic() - started) * 1000), error=exc)
             raise _safe_provider_error(exc) from None
 
 

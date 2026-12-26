@@ -1,4 +1,5 @@
 import { api, ApiRequestError } from "./api-client";
+import type { RuntimeName } from "./runtime-client";
 
 export type RetrievalMode = "keyword" | "vector" | "hybrid";
 
@@ -9,6 +10,8 @@ export type RagTurnRequest = {
   top_k?: number;
   min_score?: number;
   mode?: RetrievalMode;
+  runtime?: RuntimeName;
+  rag_mode?: "native" | "educational_tree";
 };
 
 export type RagCitation = {
@@ -79,6 +82,8 @@ export function safeRagErrorMessage(error: unknown): string {
       return "The AI service is temporarily unavailable. Please try again.";
     case "RAG_INVALID_REQUEST":
       return "Please enter a shorter, non-empty question.";
+    case "RAG_RUNTIME_UNAVAILABLE":
+      return "That runtime is not available. Select ProfIno Native and try again.";
     default:
       if (error.status === 429) return "The usage limit has been reached. Please try again later.";
       if (error.status === 401) return "Your anonymous session is no longer available. Retry session setup.";

@@ -29,11 +29,12 @@ Raw provider exceptions and credentials are not returned or logged.
 
 ## Contract behavior
 
-`GET` returns only `id`, `display_name`, `avatar_url`, `created_at`, and
-`updated_at`. `PATCH` accepts only `display_name` and `avatar_url`; unknown
-fields, empty names, credential-bearing URLs, and non-HTTP(S) avatar URLs are
-rejected. IDs, ownership, timestamps, and security fields are not editable.
-Missing profiles return `PROFILE_NOT_FOUND`.
+`GET` returns only safe display and learner-preference fields plus timestamps;
+it never returns the internal profile/user ID. `POST` creates a profile for the
+authenticated caller and `PATCH` updates only the declared display and learner
+preference fields. Unknown fields, empty names, credential-bearing URLs, and
+non-HTTP(S) avatar URLs are rejected. Ownership, timestamps, and security
+fields are not editable. Missing profiles return `PROFILE_NOT_FOUND`.
 
 Neither responses nor errors contain access tokens, refresh tokens, cookies,
 authorization headers, provider keys, or service-role credentials. Request IDs
@@ -41,6 +42,20 @@ are included in safe error responses.
 
 ## Future extensions
 
-Future profile fields, workspace membership, administrative access, and profile
-creation workflows should extend the domain service and repository contract,
-while retaining route-level authentication and separate authorization policies.
+## Learner onboarding
+
+Phase 3 Task 29 adds bounded learner preferences to the same caller-owned
+profile boundary. `POST /api/v1/profile` creates an authenticated caller
+profile when needed, `PATCH` updates it, and `GET` returns the safe onboarding
+status and preferences. Anonymous sessions remain forbidden. The response does
+not expose the internal profile/user ID.
+
+Learner values are normalized preferences only: they are never executable
+instructions, never accepted as credentials, and never allowed to override
+grounding, ownership, citation, quota, or privacy rules. Educational consumers
+must use the bounded `LearnerProfileContext` projection.
+
+Future user-provided API keys require a separate BYOK design with backend-only
+handling, encrypted storage or a secret manager, caller-scoped access, masked
+frontend status, no logging/return of secrets, and no ability to override
+educational safety rules. BYOK is not implemented here.

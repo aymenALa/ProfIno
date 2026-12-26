@@ -8,6 +8,9 @@ from packages.auth.gateway import (
     AuthCapabilityUnavailable,
     AuthIdentity,
     AuthInvalidToken,
+    AuthInvalidCredentials,
+    AuthEmailConfirmationRequired,
+    AuthRateLimited,
     AuthProvider,
     AuthProviderTimeout,
     AuthProviderUnavailable,
@@ -47,6 +50,16 @@ class FakeSupabaseAuth:
 
     def sign_in_anonymously(self, credentials=None):
         self.sign_in_args = credentials
+        if self.failure:
+            raise self.failure
+        return self._response()
+
+    def sign_up(self, credentials):
+        if self.failure:
+            raise self.failure
+        return self._response()
+
+    def sign_in_with_password(self, credentials):
         if self.failure:
             raise self.failure
         return self._response()
@@ -120,6 +133,34 @@ def test_supabase_anonymous_sign_in_uses_publishable_key_boundary_and_captcha_sh
 
     assert result.identity.user_id == USER_ID
     assert auth.sign_in_args == {"options": {"captcha_token": "captcha-value"}}
+
+
+def test_email_signup_and_signin_use_injected_auth_transport_without_exposing_credentials() -> None:
+    auth = FakeSupabaseAuth(user={"id": str(USER_ID), "is_anonymous": False})
+    signup = gateway(auth).sign_up_email("Learner@Example.com", "password-secret")
+    signin = gateway(auth).sign_in_email("Learner@Example.com", "password-secret")
+    assert signup.email_confirmation_required is False
+    assert signin.identity.is_anonymous is False
+    assert "password-secret" not in signup.model_dump_json()
+    assert "password-secret" not in signin.model_dump_json()
+
+
+def test_email_signup_without_session_requires_confirmation() -> None:
+    class ConfirmationAuth(FakeSupabaseAuth):
+        def sign_up(self, credentials):
+            return {"user": self.user, "session": None}
+
+    result = gateway(ConfirmationAuth(user={"id": str(USER_ID), "is_anonymous": False})).sign_up_email("a@example.com", "password-secret")
+    assert result.email_confirmation_required is True
+    assert result.session is None
+
+
+@pytest.mark.parametrize("failure, expected", [(ValueError("invalid credentials"), AuthInvalidCredentials), (ValueError("email confirmation required"), AuthEmailConfirmationRequired), (ValueError("rate limited"), AuthRateLimited)])
+def test_email_auth_failures_map_to_safe_typed_categories(failure, expected) -> None:
+    auth = FakeSupabaseAuth(user={"id": str(USER_ID), "is_anonymous": False})
+    auth.failure = failure
+    with pytest.raises(expected):
+        gateway(auth).sign_in_email("a@example.com", "password-secret")
 
 
 def test_refresh_success_and_failure_are_typed() -> None:

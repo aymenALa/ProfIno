@@ -118,6 +118,29 @@ class SupabaseObjectStorage(ObjectStorage):
         except Exception as error:
             raise _safe_storage_error(error) from None
 
+    def count_existing(
+        self,
+        paths: list[str],
+        *,
+        owner: DocumentOwner,
+        access_token: str | None = None,
+    ) -> int:
+        if not paths:
+            return 0
+        try:
+            bucket = self._bucket(access_token)
+            existing = 0
+            for path in paths:
+                parent, _, name = path.rpartition("/")
+                entries = bucket.list(parent, {"limit": 1, "offset": 0, "search": name})
+                if any(isinstance(entry, dict) and entry.get("name") == name for entry in (entries or [])):
+                    existing += 1
+            return existing
+        except (DocumentProviderTimeout, DocumentProviderUnavailable):
+            raise
+        except Exception as error:
+            raise _safe_storage_error(error) from None
+
 
 def create_object_storage(settings: Any) -> ObjectStorage:
     backend = getattr(

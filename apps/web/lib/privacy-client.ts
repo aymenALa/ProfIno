@@ -1,0 +1,10 @@
+import { api } from "./api-client";
+
+export type PrivacySummary = { categories: Array<{ category: string; count: number; persisted?: boolean }> };
+export type PrivacyCategoryStatus = { category: string; status: "deleted" | "already_empty" | "failed" | "not_verified"; count?: number | null };
+export function getPrivacySummary(): Promise<PrivacySummary> { return api.get<PrivacySummary>("/api/v1/privacy/summary"); }
+export function exportPrivacyData(): Promise<{ data: Record<string, unknown> }> { return api.get<{ data: Record<string, unknown> }>("/api/v1/privacy/export"); }
+export function deletePrivacyCategory(category: string): Promise<unknown> { return api.delete<unknown>(`/api/v1/privacy/${encodeURIComponent(category)}`, { confirmation: "DELETE" }); }
+export function deleteAllPrivacyData(): Promise<{ status: "deleted" | "partial"; completed_categories: string[]; failed_categories: string[]; not_verified_categories: string[]; category_statuses: PrivacyCategoryStatus[] }> { return api.post<{ status: "deleted" | "partial"; completed_categories: string[]; failed_categories: string[]; not_verified_categories: string[]; category_statuses: PrivacyCategoryStatus[] }>("/api/v1/privacy/delete-all", { confirmation: "DELETE ALL" }); }
+export type ManualAuthDeletionResult = { status: "application_data_deleted_auth_manual" | "partial"; completed_categories: string[]; failed_categories: string[]; not_verified_categories?: string[]; category_statuses?: PrivacyCategoryStatus[]; auth_account_deletion: "manual_dashboard_required"; session_status?: "signed_out" | "sign_out_pending" };
+export function deletePersonalDataForManualAuthRemoval(): Promise<ManualAuthDeletionResult> { return api.post<ManualAuthDeletionResult>("/api/v1/account/delete-personal-data", { confirmation: "DELETE ACCOUNT DATA" }); }

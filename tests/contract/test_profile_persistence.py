@@ -7,6 +7,7 @@ import pytest
 
 from apps.api.app.config import AuthBackend, Environment, Settings
 from packages.db.profile_repository import SupabaseProfileRepository
+from packages.db.deletion_diagnostics import response_shape, safe_error_code, status_class
 from packages.domain.profile import (
     InMemoryProfileRepository,
     ProfileAnonymousForbidden,
@@ -62,8 +63,9 @@ def test_anonymous_profile_access_is_rejected_without_touching_repository() -> N
 
 
 class FakeResponse:
-    def __init__(self, data):
+    def __init__(self, data, status_code: int | None = None):
         self.data = data
+        self.status_code = status_code
 
 
 class FakeQuery:
@@ -71,12 +73,19 @@ class FakeQuery:
         self.row = row
         self.failure = failure
         self.updated: dict | None = None
+        self.deleting = False
+        self.deleted = False
 
     def select(self, columns: str):
+        self.deleting = False
         return self
 
     def update(self, values: dict):
         self.updated = values
+        return self
+
+    def delete(self):
+        self.deleting = True
         return self
 
     def eq(self, name: str, value: str):
@@ -90,6 +99,11 @@ class FakeQuery:
     def execute(self):
         if self.failure:
             raise self.failure
+        if self.deleting:
+            self.deleted = True
+            return FakeResponse([])
+        if self.deleted:
+            return FakeResponse([])
         row = dict(self.row)
         if self.updated:
             row.update(self.updated)
@@ -148,3 +162,90 @@ def test_supabase_repository_maps_timeout_without_provider_details() -> None:
     with pytest.raises(ProfileProviderTimeout) as error:
         repository.get(USER_ID, access_token="caller-access-token")
     assert "private token detail" not in str(error.value)
+
+
+def test_supabase_profile_delete_forwards_caller_token_and_uses_owner_predicate() -> None:
+    query = FakeQuery(profile().model_dump(mode="json"))
+    tokens: list[str] = []
+    repository = SupabaseProfileRepository(
+        Settings(
+            _env_file=None,
+            environment=Environment.TEST,
+            auth_backend=AuthBackend.SUPABASE,
+            supabase_url="https://example.supabase.co",
+            supabase_publishable_key="publishable-placeholder",
+        ),
+        client_builder=lambda token: (tokens.append(token) or FakeClient(query)),
+    )
+
+    assert repository.delete(USER_ID, access_token="caller-access-token") is True
+    assert query.deleted is True
+    assert tokens == ["caller-access-token"]
+
+
+@pytest.mark.parametrize("delete_status_data", [[], None])
+def test_supabase_profile_delete_accepts_empty_success_responses(delete_status_data) -> None:
+    class DeleteQuery(FakeQuery):
+        def execute(self):
+            if self.failure:
+                raise self.failure
+            if self.deleting:
+                self.deleted = True
+                return FakeResponse(delete_status_data)
+            if self.deleted:
+                return FakeResponse([])
+            return FakeResponse({"id": str(USER_ID)})
+
+    query = DeleteQuery(profile().model_dump(mode="json"))
+    repository = SupabaseProfileRepository(
+        Settings(_env_file=None, environment=Environment.TEST, auth_backend=AuthBackend.SUPABASE,
+                 supabase_url="https://example.supabase.co", supabase_publishable_key="publishable-placeholder"),
+        client_builder=lambda token: FakeClient(query),
+    )
+    assert repository.delete(USER_ID, access_token="caller-access-token") is True
+
+
+def test_supabase_profile_delete_returns_false_when_already_empty() -> None:
+    class EmptyQuery(FakeQuery):
+        def execute(self):
+            return FakeResponse([])
+
+    repository = SupabaseProfileRepository(
+        Settings(_env_file=None, environment=Environment.TEST, auth_backend=AuthBackend.SUPABASE,
+                 supabase_url="https://example.supabase.co", supabase_publishable_key="publishable-placeholder"),
+        client_builder=lambda token: FakeClient(EmptyQuery({})),
+    )
+    assert repository.delete(USER_ID, access_token="caller-access-token") is False
+
+
+def test_supabase_profile_delete_maps_timeout_without_details() -> None:
+    query = FakeQuery(profile().model_dump(mode="json"), failure=TimeoutError("private token detail"))
+    repository = SupabaseProfileRepository(
+        Settings(_env_file=None, environment=Environment.TEST, auth_backend=AuthBackend.SUPABASE,
+                 supabase_url="https://example.supabase.co", supabase_publishable_key="publishable-placeholder"),
+        client_builder=lambda token: FakeClient(query),
+    )
+    with pytest.raises(ProfileProviderTimeout) as error:
+        repository.delete(USER_ID, access_token="caller-access-token")
+    assert "private token detail" not in str(error.value)
+
+
+def test_profile_delete_diagnostic_metadata_is_bounded_for_empty_204() -> None:
+    response = FakeResponse(None, status_code=204)
+    assert response_shape(response) == "empty"
+    assert status_class(response) == "2xx"
+    assert safe_error_code(TimeoutError("private provider detail")) == "timeout"
+    assert "private provider detail" not in safe_error_code(TimeoutError("private provider detail"))
+
+
+def test_profile_delete_permission_denied_code_is_mapped_without_provider_details() -> None:
+    error = type("ProviderError", (Exception,), {"code": "42501"})()
+    assert safe_error_code(error) == "permission_denied"
+    assert "42501" not in safe_error_code(error)
+
+
+def test_profile_service_returns_repository_delete_result() -> None:
+    repository = InMemoryProfileRepository({USER_ID: profile()})
+    service = ProfileService(repository)
+    assert service.delete_profile(user_id=USER_ID, is_anonymous=False, request_id="req-test") is True
+    assert service.delete_profile(user_id=USER_ID, is_anonymous=False, request_id="req-test") is False

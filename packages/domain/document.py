@@ -151,6 +151,14 @@ class DocumentRepository(Protocol):
 
 
 class ObjectStorage(Protocol):
+    def count_existing(
+        self,
+        paths: list[str],
+        *,
+        owner: DocumentOwner,
+        access_token: str | None = None,
+    ) -> int: ...
+
     def get(
         self,
         path: str,
@@ -287,6 +295,9 @@ class InMemoryObjectStorage:
 
     def has(self, path: str, *, owner: DocumentOwner) -> bool:
         return (owner.key(), path) in self._objects
+
+    def count_existing(self, paths: list[str], *, owner: DocumentOwner, access_token: str | None = None) -> int:
+        return sum(1 for path in paths if self.has(path, owner=owner))
 
 
 def validate_document_input(
@@ -428,3 +439,15 @@ class DocumentService:
         except Exception:
             raise DocumentCleanupFailed() from None
         return deleted
+
+    def count_existing_storage_objects(
+        self,
+        documents: list[DocumentRecord],
+        *,
+        owner: DocumentOwner,
+        access_token: str | None = None,
+    ) -> int:
+        paths = [document.storage_path for document in documents if document.storage_path]
+        if not paths:
+            return 0
+        return self._storage.count_existing(paths, owner=owner, access_token=access_token)

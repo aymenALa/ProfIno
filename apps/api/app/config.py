@@ -92,6 +92,22 @@ class Settings(BaseSettings):
     storage_bucket: str = "profino-local"
     storage_max_file_size_bytes: int = Field(default=100 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
 
+    runtime_provider: Literal["native", "anythingllm"] = Field(
+        default="native",
+        validation_alias="RAG_RUNTIME",
+    )
+    rag_mode: Literal["native", "educational_tree"] = Field(
+        default="native",
+        validation_alias="RAG_MODE",
+    )
+    educational_tree_enabled: bool = Field(
+        default=False,
+        validation_alias="EDUCATIONAL_TREE_ENABLED",
+    )
+    anythingllm_endpoint: str | None = Field(default=None, validation_alias="ANYTHINGLLM_ENDPOINT")
+    anythingllm_workspace_slug: str | None = Field(default=None, validation_alias="ANYTHINGLLM_WORKSPACE_SLUG")
+    anythingllm_api_key: SecretStr | None = Field(default=None, validation_alias="ANYTHINGLLM_API_KEY")
+    anythingllm_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     llm_provider: str = "disabled"
     llm_model: str = "not-configured"
     llm_enabled: bool = False
@@ -106,6 +122,20 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="LLM_PROVIDER_API_KEY",
     )
+    luna_endpoint: str = Field(
+        default="https://api.experientiallabs.ai/v1",
+        validation_alias="LUNA_ENDPOINT",
+    )
+    luna_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias="LUNA_API_KEY",
+    )
+
+    youtube_connector_enabled: bool = Field(default=False, validation_alias="YOUTUBE_CONNECTOR_ENABLED")
+    youtube_data_api_key: SecretStr | None = Field(default=None, validation_alias="YOUTUBE_DATA_API_KEY")
+    youtube_api_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    youtube_api_max_results: int = Field(default=5, ge=1, le=20)
+    youtube_api_max_response_bytes: int = Field(default=512_000, ge=1_024, le=2_000_000)
 
     embedding_provider: str = "disabled"
     embedding_model: str = "not-configured"
@@ -174,8 +204,11 @@ class Settings(BaseSettings):
             missing.append("API_HOST (must not be localhost in production)")
         if any(origin.startswith(("http://localhost", "http://127.0.0.1")) for origin in self.cors_origins):
             missing.append("CORS_ORIGINS (must not contain localhost in production)")
-        if self.llm_enabled and self.llm_provider != "fake" and self.llm_provider_api_key is None:
-            missing.append("LLM_PROVIDER_API_KEY when LLM_ENABLED=true")
+        if self.llm_enabled and self.llm_provider != "fake":
+            if self.llm_provider == "luna" and self.luna_api_key is None:
+                missing.append("LUNA_API_KEY when LLM_PROVIDER=luna")
+            elif self.llm_provider != "luna" and self.llm_provider_api_key is None:
+                missing.append("LLM_PROVIDER_API_KEY when LLM_ENABLED=true")
         if self.session_cookie_secure is False:
             missing.append("SESSION_COOKIE_SECURE=true in production")
         self.session_cookie_secure = True
@@ -186,7 +219,6 @@ class Settings(BaseSettings):
         self._validate_auth_backend_requirements()
         self._validate_persistence_backend_requirements()
         self._validate_document_backend_requirements()
-
         return self
 
     def _validate_chunking_requirements(self) -> None:
@@ -246,7 +278,9 @@ class Settings(BaseSettings):
                 raise ValueError("LLM_PROVIDER must be configured when LLM_ENABLED=true")
             if not self.llm_model or self.llm_model == "not-configured":
                 raise ValueError("LLM_MODEL must be configured when LLM_ENABLED=true")
-            if self.llm_provider != "fake" and self.llm_provider_api_key is None:
+            if self.llm_provider == "luna" and self.luna_api_key is None:
+                raise ValueError("LUNA_API_KEY is required when LLM_PROVIDER=luna")
+            if self.llm_provider != "fake" and self.llm_provider != "luna" and self.llm_provider_api_key is None:
                 raise ValueError("LLM_PROVIDER_API_KEY is required when a real LLM provider is enabled")
         return self
 

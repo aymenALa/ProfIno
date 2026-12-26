@@ -78,6 +78,18 @@ class AuthSignOutFailed(AuthGatewayError):
     pass
 
 
+class AuthInvalidCredentials(AuthGatewayError):
+    pass
+
+
+class AuthEmailConfirmationRequired(AuthGatewayError):
+    pass
+
+
+class AuthRateLimited(AuthGatewayError):
+    pass
+
+
 class AuthCapabilityUnavailable(AuthGatewayError):
     pass
 
@@ -127,9 +139,27 @@ class AuthSessionResult(BaseModel):
         }
 
 
+class AuthRegistrationResult(BaseModel):
+    """Safe result for email signup; session may be absent until confirmation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    identity: AuthIdentity
+    session: AuthTokenSession | None = None
+    provider: AuthProvider
+
+    @property
+    def email_confirmation_required(self) -> bool:
+        return self.session is None
+
+
 @runtime_checkable
 class AuthGateway(Protocol):
     def sign_in_anonymous(self, captcha_token: str | None = None) -> AuthSessionResult: ...
+
+    def sign_up_email(self, email: str, password: str) -> AuthRegistrationResult: ...
+
+    def sign_in_email(self, email: str, password: str) -> AuthSessionResult: ...
 
     def refresh_access_token(self, refresh_token: str) -> AuthSessionResult: ...
 
@@ -149,6 +179,10 @@ class SupabaseAuthClientProtocol(Protocol):
 
     class AuthProtocol(Protocol):
         def sign_in_anonymously(self, credentials: dict[str, Any] | None = None) -> Any: ...
+
+        def sign_up(self, credentials: dict[str, Any]) -> Any: ...
+
+        def sign_in_with_password(self, credentials: dict[str, Any]) -> Any: ...
 
         def refresh_session(self, refresh_token: str | None = None) -> Any: ...
 
@@ -228,8 +262,43 @@ def _result_from_response(response: object, provider: AuthProvider) -> AuthSessi
     )
 
 
+def _registration_from_response(response: object, provider: AuthProvider) -> AuthRegistrationResult:
+    user = _extract_user(response)
+    raw_session = _read_value(response, "session")
+    if raw_session is None:
+        raw_session = _read_value(_read_value(response, "data", {}), "session")
+    session = None
+    if raw_session is not None:
+        access_token = _read_value(raw_session, "access_token")
+        refresh_token = _read_value(raw_session, "refresh_token")
+        if access_token and refresh_token:
+            expires_in = _read_value(raw_session, "expires_in")
+            session = AuthTokenSession(
+                access_token=SecretStr(str(access_token)),
+                refresh_token=SecretStr(str(refresh_token)),
+                expires_at=_read_value(raw_session, "expires_at"),
+                expires_in=int(expires_in) if expires_in is not None else None,
+                token_type=str(_read_value(raw_session, "token_type", "bearer")),
+            )
+    return AuthRegistrationResult(
+        identity=_identity_from_user(user),
+        session=session,
+        provider=provider,
+    )
+
+
 def _raise_safe(operation: str, exc: Exception) -> None:
     name = type(exc).__name__.lower()
+    provider_code = str(getattr(exc, "code", "") or "").lower()
+    provider_status = getattr(exc, "status", None)
+    detail = str(exc).lower()
+    if operation in {"sign_up", "sign_in"}:
+        if provider_status == 429 or "rate" in name or "rate" in provider_code or "rate" in detail:
+            raise AuthRateLimited("Authentication requests are temporarily limited.") from None
+        if "confirm" in name or "confirm" in provider_code or "email_not_confirmed" in provider_code or "confirm" in detail:
+            raise AuthEmailConfirmationRequired("Email confirmation is required.") from None
+        if "invalid" in name or "credential" in name or provider_code in {"invalid_credentials", "invalid_grant"} or "invalid credential" in detail:
+            raise AuthInvalidCredentials("The email or password could not be verified.") from None
     if isinstance(exc, TimeoutError) or "timeout" in name:
         LOGGER.warning(
             "supabase_auth_operation_timed_out operation=%s failure_kind=timeout",
@@ -278,6 +347,38 @@ class SupabaseAuthGateway:
             LOGGER.warning(
                 "supabase_auth_operation_failed operation=sign_in_anonymous failure_kind=typed"
             )
+            raise
+        except Exception as exc:
+            _raise_safe("sign_in", exc)
+        raise AssertionError("unreachable")
+
+    def sign_up_email(self, email: str, password: str) -> AuthRegistrationResult:
+        LOGGER.info("supabase_auth_operation_started operation=sign_up_email")
+        try:
+            result = _registration_from_response(
+                self._client.auth.sign_up({"email": email, "password": password}),
+                AuthProvider.SUPABASE,
+            )
+            LOGGER.info("supabase_auth_operation_succeeded operation=sign_up_email")
+            return result
+        except AuthGatewayError:
+            raise
+        except Exception as exc:
+            _raise_safe("sign_up", exc)
+        raise AssertionError("unreachable")
+
+    def sign_in_email(self, email: str, password: str) -> AuthSessionResult:
+        LOGGER.info("supabase_auth_operation_started operation=sign_in_email")
+        try:
+            result = _result_from_response(
+                self._client.auth.sign_in_with_password({"email": email, "password": password}),
+                AuthProvider.SUPABASE,
+            )
+            if result.identity.is_anonymous:
+                raise AuthInvalidCredentials("A permanent email session was not returned.")
+            LOGGER.info("supabase_auth_operation_succeeded operation=sign_in_email")
+            return result
+        except AuthGatewayError:
             raise
         except Exception as exc:
             _raise_safe("sign_in", exc)
@@ -347,6 +448,16 @@ class FakeAuthGateway:
 
     def sign_in_anonymous(self, captcha_token: str | None = None) -> AuthSessionResult:
         self._check()
+        return self._result()
+
+    def sign_up_email(self, email: str, password: str) -> AuthRegistrationResult:
+        self._check()
+        return AuthRegistrationResult(identity=self.identity, session=self._result().session, provider=AuthProvider.FAKE)
+
+    def sign_in_email(self, email: str, password: str) -> AuthSessionResult:
+        self._check()
+        if self.identity.is_anonymous:
+            raise AuthInvalidCredentials("A permanent email session was not returned.")
         return self._result()
 
     def refresh_access_token(self, refresh_token: str) -> AuthSessionResult:

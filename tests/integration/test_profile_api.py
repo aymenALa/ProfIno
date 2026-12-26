@@ -102,7 +102,7 @@ def test_get_and_patch_profile_return_only_safe_owned_data() -> None:
 
     response = client.get("/api/v1/profile", headers={"x-request-id": "profile-get"})
     assert response.status_code == 200
-    assert response.json()["id"] == str(USER_ID)
+    assert "id" not in response.json()
     assert response.json()["display_name"] == "Ada"
     assert response.headers["x-request-id"] == "profile-get"
     assert "profile-access-secret" not in response.text
@@ -110,7 +110,7 @@ def test_get_and_patch_profile_return_only_safe_owned_data() -> None:
     assert "profino_access_token" not in response.text
     cross_user_query = client.get(f"/api/v1/profile?user_id={OTHER_ID}")
     assert cross_user_query.status_code == 200
-    assert cross_user_query.json()["id"] == str(USER_ID)
+    assert "id" not in cross_user_query.json()
 
     updated = client.patch(
         "/api/v1/profile",
@@ -120,7 +120,7 @@ def test_get_and_patch_profile_return_only_safe_owned_data() -> None:
     assert updated.status_code == 200
     assert updated.json()["display_name"] == "Grace"
     assert updated.json()["avatar_url"] is None
-    assert updated.json()["id"] == str(USER_ID)
+    assert "id" not in updated.json()
 
 
 def test_profile_rejects_anonymous_unknown_and_ownership_fields() -> None:

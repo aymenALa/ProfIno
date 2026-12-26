@@ -24,6 +24,7 @@ type DocumentWorkspaceProps = {
   onDocumentsChange: (documents: DocumentLibraryItem[]) => void;
   selectedDocumentIds: string[];
   onSelectionChange: (documentIds: string[]) => void;
+  onLibraryStatusChange?: (status: "loading" | "ready" | "unavailable") => void;
 };
 
 function formatSize(bytes: number): string {
@@ -32,7 +33,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function DocumentWorkspace({ documents, onDocumentsChange, selectedDocumentIds, onSelectionChange }: DocumentWorkspaceProps) {
+export function DocumentWorkspace({ documents, onDocumentsChange, selectedDocumentIds, onSelectionChange, onLibraryStatusChange }: DocumentWorkspaceProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [session, setSession] = useState<SessionState | { status: "loading" }>({ status: "loading" });
   const [file, setFile] = useState<File | null>(null);
@@ -60,19 +61,28 @@ export function DocumentWorkspace({ documents, onDocumentsChange, selectedDocume
 
   const refreshDocuments = useCallback(async () => {
     setLoadingLibrary(true);
+    onLibraryStatusChange?.("loading");
     try {
       const response = await listDocuments();
       onDocumentsChange(response.documents);
+      onLibraryStatusChange?.("ready");
       const validSelection = selectedDocumentIds.filter((id) => response.documents.some((item) => item.id === id && item.status === "ready"));
       if (validSelection.length !== selectedDocumentIds.length) onSelectionChange(validSelection);
     } catch (requestError) {
       setError(safeDocumentErrorMessage(requestError));
+      onLibraryStatusChange?.("unavailable");
     } finally {
       setLoadingLibrary(false);
     }
-  }, [onDocumentsChange, onSelectionChange, selectedDocumentIds]);
+  }, [onDocumentsChange, onLibraryStatusChange, onSelectionChange, selectedDocumentIds]);
 
-  useEffect(() => { void bootstrapAnonymousSession().then(setSession); }, []);
+  useEffect(() => {
+    const load = (force = false) => void bootstrapAnonymousSession(force).then(setSession);
+    load();
+    const reloadAfterAuth = () => load(true);
+    window.addEventListener("profino:auth-session-changed", reloadAfterAuth);
+    return () => window.removeEventListener("profino:auth-session-changed", reloadAfterAuth);
+  }, []);
   useEffect(() => { if (session.status === "active") void refreshDocuments(); }, [refreshDocuments, session.status]);
 
   const chooseFile = useCallback((candidate: File | null) => {
@@ -129,10 +139,10 @@ export function DocumentWorkspace({ documents, onDocumentsChange, selectedDocume
   }, [detailsDocument, detailsDocumentId]);
 
   return (
-    <section className="mt-6 min-w-0 rounded-2xl border border-white/10 bg-panel/70 p-5" aria-label="Document workspace">
+    <section id="knowledge-library" className="mt-5 min-w-0 scroll-mt-6 rounded-2xl border border-white/[0.1] bg-slate-950/45 p-4 shadow-2xl shadow-black/10 sm:p-6" aria-label="Document workspace">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><p className="text-xs font-medium uppercase tracking-[0.2em] text-violet-300">Knowledge sources</p><h2 className="mt-1 text-lg font-semibold text-white">Document library</h2><p className="mt-1 text-sm text-slate-400">Select ready documents to scope the next research question.</p></div>
-        <span className="rounded-full border border-cyan/30 px-3 py-1 text-xs text-cyan-100" aria-live="polite">{selectedDocumentIds.length} selected</span>
+        <div><p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-cyan-300">Knowledge sources</p><h2 className="mt-1 text-xl font-semibold tracking-tight text-white">Document library</h2><p className="mt-1 text-sm text-slate-400">Your private context, ready when you are.</p></div>
+        <span className="rounded-full border border-cyan/20 bg-cyan/[0.04] px-3 py-1.5 text-xs text-cyan-100" aria-live="polite">{selectedDocumentIds.length} selected</span>
       </div>
       <div className="mt-5 rounded-xl border border-dashed border-cyan/30 bg-cyan/[0.03] p-5 text-center"><input ref={inputRef} type="file" accept=".pdf,.txt,.md,.markdown,.docx,application/pdf,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={onFileChange} className="sr-only" aria-label="Choose a document" /><p className="text-sm text-slate-300">Select a supported document to add it to your library.</p><button type="button" onClick={() => inputRef.current?.click()} disabled={busy || !sessionReady} className="mt-3 rounded-lg border border-cyan/40 px-4 py-2 text-sm text-cyan-100 transition hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-40">Choose file</button><p className="mt-3 text-xs text-slate-500">PDF · TXT · Markdown · DOCX · max 100 MB</p></div>
       {file && !document && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-black/20 px-4 py-3"><div className="min-w-0"><p className="truncate text-sm text-slate-200">{file.name}</p><p className="text-xs text-slate-500">{formatSize(file.size)}</p></div><button type="button" onClick={() => void upload()} disabled={busy || !sessionReady} className="rounded-lg bg-cyan px-4 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-40">{status === "uploading" ? "Uploading…" : "Upload"}</button></div>}

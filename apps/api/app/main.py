@@ -15,14 +15,23 @@ from .contracts import (
     ErrorResponse,
     HealthResponse,
     ReadyResponse,
+    RuntimeCapabilitiesResponse,
     SessionRevocationResponse,
     FieldError,
 )
 from .auth_routes import create_supabase_session, delete_supabase_session, get_supabase_session
+from .email_auth_routes import router as email_auth_router
 from .conversation_routes import router as conversation_router
 from .rag_routes import router as rag_router
 from .document_routes import router as document_router
 from .profile_routes import router as profile_router
+from .communication_preferences_routes import router as communication_preferences_router
+from .privacy_routes import router as privacy_router
+from .account_routes import router as account_router
+from .roadmap_progress_routes import router as roadmap_progress_router
+from .roadmap_planner_routes import router as roadmap_planner_router
+from .resource_routes import router as resource_router
+from .saved_resource_routes import router as saved_resource_router
 from packages.auth.factory import create_auth_gateway
 from packages.auth.gateway import AuthGateway
 from packages.domain.identity import (
@@ -42,11 +51,27 @@ from packages.domain.embedding import create_embedding_gateway
 from packages.domain.indexing import DocumentIndexingService
 from packages.extraction.parsers import create_document_extraction_service
 from packages.domain.profile import ProfileService
+from packages.domain.communication_preferences import CommunicationPreferencesService
+from packages.domain.privacy import PrivacyDataService
+from packages.domain.roadmap import profino_curriculum_roadmap
+from packages.domain.roadmap_progress import RoadmapProgressService
+from packages.db.roadmap_progress_repository import create_roadmap_progress_repository
+from packages.domain.roadmap_planner import DeterministicRoadmapPlanner
 from packages.storage.object_storage import create_object_storage
 from packages.domain.quota import InMemoryQuotaRepository, QuotaService
 from packages.domain.llm import create_llm_gateway
 from packages.domain.context import DeterministicContextAssembler
 from packages.domain.rag import RAGChatService
+from packages.domain.runtime import available_rag_runtime_names, create_rag_runtimes, runtime_capability_snapshot
+from packages.domain.youtube_resource_connector import YouTubeConnectorConfig, YouTubeResourceSourceConnector
+from packages.domain.resource_connectors import FixtureResourceSourceConnector
+from packages.domain.resource_source_registry import ResourceSourceRegistry
+from packages.db.saved_learning_resource_repository import create_saved_learning_resource_repository
+from packages.db.communication_preferences_repository import create_communication_preferences_repository
+from packages.domain.saved_learning_resource import SavedLearningResourceService
+from packages.domain.educational_agents import FakeEducationalAgentTree, NativeEducationalAgentExecutor
+from packages.domain.llm import LLMModelIdentifier
+from packages.domain.tools import ProfInoToolOrchestrator, ProfInoToolRegistry
 from packages.domain.retrieval import InMemoryHybridRetriever
 from packages.db.retrieval_repository import SupabaseRetrievalRepository
 from packages.domain.conversation import (
@@ -86,7 +111,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=app.state.settings.cors_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Accept", "Content-Type", "X-Request-ID"],
 )
 app.add_middleware(RequestIDMiddleware)
@@ -117,6 +142,34 @@ app.state.identity_session_service = IdentitySessionService(
 app.state.auth_gateway: AuthGateway = create_auth_gateway(app.state.settings)
 app.state.profile_repository = create_profile_repository(app.state.settings)
 app.state.profile_service = ProfileService(app.state.profile_repository)
+app.state.communication_preferences_repository = create_communication_preferences_repository(app.state.settings)
+app.state.communication_preferences_service = CommunicationPreferencesService(app.state.communication_preferences_repository)
+app.state.roadmap_progress_repository = create_roadmap_progress_repository(app.state.settings)
+app.state.roadmap_progress_service = RoadmapProgressService(
+    app.state.roadmap_progress_repository,
+    profino_curriculum_roadmap(),
+)
+app.state.roadmap_planner = DeterministicRoadmapPlanner()
+app.state.saved_learning_resource_repository = create_saved_learning_resource_repository(app.state.settings)
+app.state.saved_learning_resource_service = SavedLearningResourceService(
+    app.state.saved_learning_resource_repository,
+    {node.node_id for node in profino_curriculum_roadmap().nodes},
+)
+app.state.youtube_connector = YouTubeResourceSourceConnector(
+    YouTubeConnectorConfig(
+        enabled=app.state.settings.youtube_connector_enabled,
+        api_key=app.state.settings.youtube_data_api_key,
+        timeout_seconds=app.state.settings.youtube_api_timeout_seconds,
+        max_results=app.state.settings.youtube_api_max_results,
+        max_response_bytes=app.state.settings.youtube_api_max_response_bytes,
+    )
+)
+app.state.resource_source_registry = ResourceSourceRegistry({
+    "youtube": app.state.youtube_connector,
+    "official_documentation": FixtureResourceSourceConnector(),
+    "university_open_course": FixtureResourceSourceConnector(),
+    "learning_platform": FixtureResourceSourceConnector(),
+})
 app.state.quota_repository = InMemoryQuotaRepository()
 app.state.quota_service = QuotaService(
     app.state.quota_repository,
@@ -127,6 +180,8 @@ app.state.llm_gateway = create_llm_gateway(
     app.state.settings,
     quota_service=app.state.quota_service,
 )
+app.state.rag_runtimes = create_rag_runtimes(app.state.settings, app.state.llm_gateway)
+app.state.rag_runtime = app.state.rag_runtimes[app.state.settings.runtime_provider]
 app.state.conversation_repository, app.state.message_repository = create_conversation_repositories(
     app.state.settings
 )
@@ -147,6 +202,17 @@ app.state.document_service = DocumentService(
     max_size_bytes=app.state.settings.document_max_size_bytes,
     allowed_extensions=app.state.settings.document_allowed_extensions,
     allowed_mime_types=app.state.settings.document_allowed_mime_types,
+)
+app.state.privacy_service = PrivacyDataService(
+    profile=app.state.profile_service,
+    preferences=app.state.communication_preferences_service,
+    progress=app.state.roadmap_progress_service,
+    saved=app.state.saved_learning_resource_service,
+    conversations=app.state.conversation_repository,
+    documents=app.state.document_repository,
+    chat_turn=app.state.chat_turn_service,
+    document_service=app.state.document_service,
+    document_chunks=app.state.document_chunk_repository,
 )
 app.state.document_extraction_service = create_document_extraction_service()
 app.state.document_chunking_service = DocumentChunkingService(
@@ -193,8 +259,40 @@ app.state.rag_chat_service = RAGChatService(
     llm_model=app.state.settings.llm_model,
     max_input_tokens=app.state.settings.llm_max_input_tokens,
     max_output_tokens=app.state.settings.llm_max_output_tokens,
+    runtime=app.state.rag_runtime,
+    runtimes=app.state.rag_runtimes,
+    available_runtimes=available_rag_runtime_names(app.state.settings),
+    default_runtime_name=app.state.settings.runtime_provider,
+    educational_tree=FakeEducationalAgentTree(
+        ProfInoToolOrchestrator(
+            ProfInoToolRegistry(
+                app.state.document_repository,
+                enabled=app.state.settings.educational_tree_enabled,
+            )
+        ),
+        enabled=app.state.settings.educational_tree_enabled,
+    ),
+    educational_executor=NativeEducationalAgentExecutor(
+        app.state.llm_gateway,
+        model=LLMModelIdentifier(
+            provider=app.state.settings.llm_provider,
+            model=app.state.settings.llm_model,
+        ),
+        max_input_tokens=app.state.settings.llm_max_input_tokens,
+        max_output_tokens=app.state.settings.llm_max_output_tokens,
+    ),
+    educational_tree_enabled=app.state.settings.educational_tree_enabled,
+    default_rag_mode=app.state.settings.rag_mode,
 )
 app.include_router(profile_router)
+app.include_router(communication_preferences_router)
+app.include_router(privacy_router)
+app.include_router(email_auth_router)
+app.include_router(account_router)
+app.include_router(roadmap_progress_router)
+app.include_router(roadmap_planner_router)
+app.include_router(resource_router)
+app.include_router(saved_resource_router)
 app.include_router(conversation_router)
 app.include_router(rag_router)
 app.include_router(document_router)
@@ -276,6 +374,14 @@ async def ready(request: Request) -> ReadyResponse:
         service="profino-api",
         request_id=_request_id(request),
         checks={"application": "ok", "external_dependencies": "not_configured"},
+    )
+
+
+@app.get("/api/v1/runtime/capabilities", response_model=RuntimeCapabilitiesResponse)
+async def runtime_capabilities(request: Request) -> RuntimeCapabilitiesResponse:
+    return RuntimeCapabilitiesResponse(
+        runtimes=runtime_capability_snapshot(request.app.state.settings),
+        request_id=_request_id(request),
     )
 
 

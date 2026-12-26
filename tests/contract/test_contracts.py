@@ -18,6 +18,8 @@ from apps.api.app.contracts import (
     HealthResponse,
     Principal,
     ReadyResponse,
+    RuntimeCapability,
+    RuntimeCapabilitiesResponse,
     ResourceScope,
     ResponseMetadata,
     ServicePrincipal,
@@ -162,6 +164,26 @@ def test_health_and_readiness_contracts_match_existing_shapes() -> None:
     assert ready.model_dump(mode="json")["checks"]["application"] == "ok"
 
 
+def test_runtime_capability_contract_is_safe_and_bounded() -> None:
+    response = RuntimeCapabilitiesResponse(
+        runtimes=[
+            RuntimeCapability(
+                name="native",
+                display_label="ProfIno Native",
+                configured=True,
+                enabled=True,
+                available=True,
+                default=True,
+            )
+        ],
+        request_id="request-123",
+    )
+    payload = response.model_dump_json()
+    assert "api_key" not in payload
+    assert "workspace_slug" not in payload
+    assert "endpoint" not in payload
+
+
 def test_canonical_schema_contains_all_contract_categories() -> None:
     schema_path = Path(__file__).resolve().parents[2] / "packages/contracts/schemas/contracts.v1.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
@@ -175,10 +197,14 @@ def test_canonical_schema_contains_all_contract_categories() -> None:
         "AuthorizationContext",
         "HealthResponse",
         "ReadyResponse",
+        "RuntimeCapability",
+        "RuntimeCapabilitiesResponse",
         "AnonymousSessionResponse",
         "SessionRevocationResponse",
         "ProfileResponse",
         "ProfileUpdateRequest",
+        "CommunicationPreferencesResponse",
+        "CommunicationPreferencesUpdateRequest",
         "QuotaStatus",
         "QuotaDecision",
         "QuotaReservation",
@@ -204,5 +230,14 @@ def test_canonical_schema_contains_all_contract_categories() -> None:
         "ConversationMessageResponse",
         "ConversationDeletionResponse",
         "ConversationHistoryResponse",
+        "ResourceSearchRequest",
+        "ResourceSearchResource",
+        "ResourceSearchResponse",
+        "ResourceSourceCapability",
+        "ResourceSourceCapabilitiesResponse",
+        "SavedLearningResourceCreateRequest",
+        "SavedLearningResourceUpdateRequest",
+        "SavedLearningResourceResponse",
+        "SavedLearningResourceListResponse",
     ):
         assert name in definitions
