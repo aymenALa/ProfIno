@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -13,6 +14,7 @@ from packages.domain.saved_learning_resource import InMemorySavedLearningResourc
 
 
 USER_ID = UUID("11111111-1111-4111-8111-111111111111")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class Identity:
@@ -74,6 +76,17 @@ def test_privacy_summary_keeps_other_categories_when_multiple_repositories_fail(
     assert "repository_unavailable" in result.model_dump_json()
     assert '"error_category":"progress"' not in result.model_dump_json()
     assert '"error_category":"saved"' not in result.model_dump_json()
+
+
+def test_private_persistence_grants_are_additive_and_keep_rls_as_authority() -> None:
+    migration = next(
+        path for path in (ROOT / "supabase/migrations").glob("20261227100000_private_persistence_authenticated_grants.sql")
+    ).read_text(encoding="utf-8")
+    for table in ("communication_preferences", "roadmap_progress", "saved_learning_resources"):
+        assert f"grant select, insert, update, delete on table public.{table} to authenticated;" in migration
+    assert "create policy" not in migration
+    assert "service_role" not in migration
+    assert "to anon" not in migration
 
 
 def test_privacy_requires_permanent_authenticated_identity() -> None:
