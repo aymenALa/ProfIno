@@ -33,7 +33,10 @@ def service() -> PrivacyDataService:
 
 def test_privacy_summary_is_bounded_and_shared_curriculum_is_not_exported() -> None:
     result = service().summary(owner_id=USER_ID, identity=Identity())
-    assert {item.category for item in result.categories} == {"profile", "communication_preferences", "roadmap_progress", "saved_resources", "conversations", "documents"}
+    assert {item.category for item in result.categories} == {
+        "profile", "communication_preferences", "roadmap_progress", "saved_resources",
+        "conversations", "documents", "chunks", "storage_objects",
+    }
     assert "curriculum" not in result.model_dump()
 
 
@@ -43,6 +46,34 @@ def test_privacy_summary_does_not_count_synthesized_opt_out_defaults() -> None:
     assert counts["communication_preferences"] == 0
     record = next(item for item in result.categories if item.category == "communication_preferences")
     assert record.persisted is False
+
+
+def test_privacy_summary_marks_unavailable_repository_without_exposing_details() -> None:
+    value = service()
+    value.progress._repository.list = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("secret"))
+    result = value.summary(owner_id=USER_ID, identity=Identity(), request_id="summary-test")
+    progress = next(item for item in result.categories if item.category == "roadmap_progress")
+    assert progress.status == "unavailable"
+    assert progress.count is None
+    assert progress.error_category == "repository_unavailable"
+    assert "secret" not in result.model_dump_json()
+    diagnostic = next(item for item in result.diagnostics if item.category == "roadmap_progress")
+    assert diagnostic.request_id == "summary-test"
+    assert diagnostic.error_category == "repository_unavailable"
+
+
+def test_privacy_summary_keeps_other_categories_when_multiple_repositories_fail() -> None:
+    value = service()
+    value.progress._repository.list = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("progress"))
+    value.saved._repository.list = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("saved"))
+    result = value.summary(owner_id=USER_ID, identity=Identity())
+    statuses = {item.category: item.status for item in result.categories}
+    assert statuses["profile"] == "already_empty"
+    assert statuses["roadmap_progress"] == "unavailable"
+    assert statuses["saved_resources"] == "unavailable"
+    assert "repository_unavailable" in result.model_dump_json()
+    assert '"error_category":"progress"' not in result.model_dump_json()
+    assert '"error_category":"saved"' not in result.model_dump_json()
 
 
 def test_privacy_requires_permanent_authenticated_identity() -> None:

@@ -33,7 +33,15 @@ def _map(request: Request, error: Exception):
 @router.get("/summary")
 def summary(request: Request, identity: RequestIdentityContext = Depends(get_request_identity), service: PrivacyDataService = Depends(_service)):
     try:
-        return {**service.summary(owner_id=identity.user_id or identity.principal_id, identity=identity, access_token=get_request_identity_access_token(request)).model_dump(mode="json"), "request_id": request.state.request_id}
+        return {
+            **service.summary(
+                owner_id=identity.user_id or identity.principal_id,
+                identity=identity,
+                access_token=get_request_identity_access_token(request),
+                request_id=request.state.request_id,
+            ).model_dump(mode="json"),
+            "request_id": request.state.request_id,
+        }
     except Exception as error:
         return _map(request, error)
 

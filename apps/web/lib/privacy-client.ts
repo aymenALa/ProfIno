@@ -1,6 +1,21 @@
 import { api } from "./api-client";
 
-export type PrivacySummary = { categories: Array<{ category: string; count: number; persisted?: boolean }> };
+export type PrivacySummary = {
+  categories: Array<{
+    category: string;
+    count?: number | null;
+    persisted?: boolean;
+    status: "available" | "already_empty" | "unavailable";
+    error_category?: string | null;
+  }>;
+  diagnostics?: Array<{
+    category: string;
+    status: "available" | "already_empty" | "unavailable";
+    error_category?: string | null;
+    request_id: string;
+    duration_ms: number;
+  }>;
+};
 export type PrivacyCategoryStatus = { category: string; status: "deleted" | "already_empty" | "failed" | "not_verified"; count?: number | null };
 export function getPrivacySummary(): Promise<PrivacySummary> { return api.get<PrivacySummary>("/api/v1/privacy/summary"); }
 export function exportPrivacyData(): Promise<{ data: Record<string, unknown> }> { return api.get<{ data: Record<string, unknown> }>("/api/v1/privacy/export"); }

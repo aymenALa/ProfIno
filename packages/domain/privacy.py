@@ -5,16 +5,18 @@ import logging
 from time import monotonic
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .conversation import ConversationOwner
 from .document import DocumentOwner
+from .profile import ProfileNotFound
 
 PrivacyCategory = Literal[
     "profile", "communication_preferences", "roadmap_progress", "saved_resources",
     "conversations", "documents", "chunks", "storage_objects",
 ]
 PrivacyResultCategory = Literal["deleted", "already_empty", "failed", "not_verified"]
+PrivacySummaryCategory = Literal["available", "already_empty", "unavailable"]
 PRIVACY_DELETE_CATEGORIES: tuple[PrivacyCategory, ...] = (
     "profile", "communication_preferences", "roadmap_progress", "saved_resources",
     "conversations", "documents", "chunks", "storage_objects",
@@ -34,14 +36,27 @@ class PrivacyRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     category: str
-    count: int
+    count: int | None = None
     persisted: bool = True
+    status: PrivacySummaryCategory = "available"
+    error_category: str | None = None
+
+
+class PrivacyDiagnostic(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    category: str
+    status: PrivacySummaryCategory
+    error_category: str | None = None
+    request_id: str
+    duration_ms: int
 
 
 class PrivacySummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     categories: list[PrivacyRecord]
+    diagnostics: list[PrivacyDiagnostic] = Field(default_factory=list)
 
 
 class PrivacyCategoryStatus(BaseModel):
@@ -119,20 +134,146 @@ class PrivacyDataService:
         ]
         return result
 
-    def summary(self, *, owner_id: UUID, identity, access_token: str | None = None) -> PrivacySummary:
-        data = self.collect(owner_id=owner_id, identity=identity, access_token=access_token)
-        return PrivacySummary(categories=[
-            PrivacyRecord(category="profile", count=1 if data["profile"] else 0),
-            PrivacyRecord(
-                category="communication_preferences",
-                count=1 if data["communication_preferences"] else 0,
-                persisted=data["communication_preferences"] is not None,
+    def summary(
+        self,
+        *,
+        owner_id: UUID,
+        identity,
+        access_token: str | None = None,
+        request_id: str = "privacy-summary",
+    ) -> PrivacySummary:
+        self._check(identity.is_anonymous)
+        categories: list[PrivacyRecord] = []
+        diagnostics: list[PrivacyDiagnostic] = []
+
+        def add(
+            category: str,
+            operation: Callable[[], tuple[int | None, bool]],
+            *,
+            persisted: bool = True,
+        ) -> None:
+            started = monotonic()
+            try:
+                count, is_persisted = operation()
+                status: PrivacySummaryCategory = "available" if count else "already_empty"
+                record = PrivacyRecord(
+                    category=category,
+                    count=count,
+                    persisted=is_persisted if category == "communication_preferences" else persisted,
+                    status=status,
+                )
+                error_category = None
+            except Exception:
+                status = "unavailable"
+                record = PrivacyRecord(
+                    category=category,
+                    count=None,
+                    persisted=persisted,
+                    status=status,
+                    error_category="repository_unavailable",
+                )
+                error_category = "repository_unavailable"
+            duration_ms = min(60_000, int((monotonic() - started) * 1000))
+            categories.append(record)
+            diagnostics.append(
+                PrivacyDiagnostic(
+                    category=category,
+                    status=status,
+                    error_category=error_category,
+                    request_id=request_id,
+                    duration_ms=duration_ms,
+                )
+            )
+            _LOGGER.info(
+                "privacy summary category=%s status=%s error_category=%s request_id=%s duration_ms=%d",
+                category,
+                status,
+                error_category or "none",
+                request_id,
+                duration_ms,
+            )
+
+        def profile_count() -> tuple[int, bool]:
+            try:
+                profile = self.profile.get_profile(
+                    user_id=owner_id, is_anonymous=False, access_token=access_token
+                )
+            except ProfileNotFound:
+                return 0, True
+            return (1 if profile else 0, True)
+
+        add("profile", profile_count)
+        def preference_count() -> tuple[int, bool]:
+            record = self.preferences.get_persisted(
+                owner_id=owner_id, is_anonymous=False, access_token=access_token
+            )
+            return (1 if record else 0, record is not None)
+
+        add("communication_preferences", preference_count, persisted=False)
+        add(
+            "roadmap_progress",
+            lambda: (
+                len(self.progress.list_progress(owner_id=owner_id, is_anonymous=False, access_token=access_token)),
+                True,
             ),
-            PrivacyRecord(category="roadmap_progress", count=len(data["roadmap_progress"])),
-            PrivacyRecord(category="saved_resources", count=len(data["saved_resources"])),
-            PrivacyRecord(category="conversations", count=len(data["conversations"])),
-            PrivacyRecord(category="documents", count=len(data["documents"])),
-        ])
+        )
+        add(
+            "saved_resources",
+            lambda: (
+                len(self.saved.list(owner_id=owner_id, is_anonymous=False, access_token=access_token)),
+                True,
+            ),
+        )
+
+        owner = ConversationOwner(
+            principal_type=identity.principal_type,
+            principal_id=identity.principal_id,
+            session_id=identity.session_id,
+        )
+        document_owner = DocumentOwner(
+            principal_type=identity.principal_type,
+            principal_id=identity.principal_id,
+            session_id=identity.session_id,
+        )
+        add(
+            "conversations",
+            lambda: (
+                0
+                if self.conversations is None
+                else len(self.conversations.list_owned(owner, limit=100, access_token=access_token)),
+                True,
+            ),
+        )
+
+        document_items: list[object] | None = None
+
+        def document_count() -> tuple[int | None, bool]:
+            nonlocal document_items
+            if self.documents is None:
+                document_items = []
+            else:
+                document_items = self.documents.list_owned(
+                    owner=document_owner, limit=100, access_token=access_token
+                )
+            return len(document_items), True
+
+        add("documents", document_count)
+        if document_items == []:
+            add("chunks", lambda: (0, True))
+            add("storage_objects", lambda: (0, True))
+        else:
+            add(
+                "chunks",
+                lambda: (_ for _ in ()).throw(RuntimeError("verification boundary")),
+                persisted=False,
+            )
+            add(
+                "storage_objects",
+                lambda: (_ for _ in ()).throw(RuntimeError("verification boundary")),
+                persisted=False,
+            )
+
+        return PrivacySummary(categories=categories, diagnostics=diagnostics)
 
     def delete_category(self, *, owner_id: UUID, identity, category: PrivacyCategory, access_token: str | None = None) -> None:
         self._check(identity.is_anonymous)
