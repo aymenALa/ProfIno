@@ -6,6 +6,7 @@ import { getRoadmapProgress, resetRoadmapProgress, updateRoadmapProgress, type R
 import { generatePersonalizedRoadmap } from "../lib/roadmap-planner-client";
 import { getResourceSourceCapabilities, searchLearningResources, type ResourceSourceCapability, type ResourceSourceId } from "../lib/resource-search-client";
 import { listSavedResources, removeSavedResource, saveLearningResource, updateSavedResource, type SavedResource } from "../lib/saved-resource-client";
+import { requestPrivacySummaryRefresh } from "../lib/privacy-client";
 
 type RoadmapState = "loading" | "ready" | "empty" | "error";
 
@@ -181,6 +182,7 @@ export function CurriculumRoadmap({ roadmap = profinoCurriculumRoadmap, state = 
       const updated = await updateRoadmapProgress(roadmap.roadmap_id, selectedNode.node_id, status);
       setProgress((current) => ({ ...current, [updated.node_id]: updated }));
       setProgressState("ready");
+      requestPrivacySummaryRefresh();
     } catch {
       setProgressState("error");
     }
@@ -193,6 +195,7 @@ export function CurriculumRoadmap({ roadmap = profinoCurriculumRoadmap, state = 
       await resetRoadmapProgress(roadmap.roadmap_id, selectedNode.node_id);
       setProgress((current) => { const next = { ...current }; delete next[selectedNode.node_id]; return next; });
       setProgressState("ready");
+      requestPrivacySummaryRefresh();
     } catch {
       setProgressState("error");
     }
@@ -243,6 +246,7 @@ export function CurriculumRoadmap({ roadmap = profinoCurriculumRoadmap, state = 
       const saved = await saveLearningResource(resource, selectedNode?.node_id);
       setSavedResources((current) => [saved, ...current.filter((item) => item.canonical_url !== saved.canonical_url)]);
       setSavedState("ready");
+      requestPrivacySummaryRefresh();
     } catch {
       setSavedState("error");
     } finally {
@@ -255,6 +259,7 @@ export function CurriculumRoadmap({ roadmap = profinoCurriculumRoadmap, state = 
     try {
       await removeSavedResource(resource.id);
       setSavedResources((current) => current.filter((item) => item.id !== resource.id));
+      requestPrivacySummaryRefresh();
     } catch {
       setSavedState("error");
     } finally {
@@ -268,6 +273,7 @@ export function CurriculumRoadmap({ roadmap = profinoCurriculumRoadmap, state = 
       const updated = await updateSavedResource(id, changes);
       setSavedResources((current) => current.map((item) => item.id === id ? updated : item));
       setSavedState("ready");
+      requestPrivacySummaryRefresh();
     } finally {
       setSavedAction(null);
     }

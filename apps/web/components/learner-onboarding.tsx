@@ -10,6 +10,7 @@ import {
   type LearnerProfile,
   type LearnerProfileInput,
 } from "../lib/profile-client";
+import { requestPrivacySummaryRefresh } from "../lib/privacy-client";
 
 type FormState = {
   usage_type: LearnerProfileInput["usage_type"];
@@ -123,6 +124,7 @@ export function LearnerOnboarding() {
       setOpen(false);
       setState("ready");
       setMessage("Learning profile saved.");
+      requestPrivacySummaryRefresh();
     } catch {
       setState("error");
       setMessage("Your learning profile could not be saved.");

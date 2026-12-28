@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ApiRequestError } from "../lib/api-client";
 import { getCommunicationPreferences, optOutCommunicationPreferences, updateCommunicationPreferences, type CommunicationPreferences } from "../lib/communication-preferences-client";
+import { requestPrivacySummaryRefresh } from "../lib/privacy-client";
 
 export function CommunicationPreferences() {
   const [preferences, setPreferences] = useState<CommunicationPreferences | null>(null);
@@ -43,6 +44,7 @@ export function CommunicationPreferences() {
       setPreferences(saved);
       setState("ready");
       setMessage("Communication preferences saved. You remain opted out unless you selected an update.");
+      requestPrivacySummaryRefresh();
     } catch {
       setState("error");
       setMessage("Communication preferences could not be saved.");
@@ -56,6 +58,7 @@ export function CommunicationPreferences() {
       setPreferences(await optOutCommunicationPreferences());
       setState("ready");
       setMessage("You are opted out of all optional updates.");
+      requestPrivacySummaryRefresh();
     } catch {
       setState("error");
       setMessage("Your opt-out request could not be saved.");

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ApiRequestError } from "../lib/api-client";
-import { deleteAllPrivacyData, deletePersonalDataForManualAuthRemoval, exportPrivacyData, getPrivacySummary, type PrivacyCategoryStatus, type PrivacySummary } from "../lib/privacy-client";
+import { deleteAllPrivacyData, deletePersonalDataForManualAuthRemoval, exportPrivacyData, getPrivacySummary, PRIVACY_SUMMARY_REFRESH_EVENT, type PrivacyCategoryStatus, type PrivacySummary } from "../lib/privacy-client";
 
 export function PrivacyControls({ isPermanent }: { isPermanent: boolean }) {
   const [summary, setSummary] = useState<PrivacySummary | null>(null);
@@ -11,8 +11,16 @@ export function PrivacyControls({ isPermanent }: { isPermanent: boolean }) {
   const [deletionStatuses, setDeletionStatuses] = useState<PrivacyCategoryStatus[]>([]);
   const [confirming, setConfirming] = useState(false);
   const [confirmingAccountData, setConfirmingAccountData] = useState(false);
-  const load = () => getPrivacySummary().then((value) => { setSummary(value); setState("ready"); }).catch((error) => { setState(error instanceof ApiRequestError && (error.status === 401 || error.status === 403) ? "unavailable" : "error"); setMessage("Privacy controls are currently unavailable."); });
-  useEffect(() => { load(); }, []);
+  const load = useCallback(() => {
+    setState("loading");
+    return getPrivacySummary().then((value) => { setSummary(value); setState("ready"); }).catch((error) => { setState(error instanceof ApiRequestError && (error.status === 401 || error.status === 403) ? "unavailable" : "error"); setMessage("Privacy controls are currently unavailable."); });
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const refresh = () => { void load(); };
+    window.addEventListener(PRIVACY_SUMMARY_REFRESH_EVENT, refresh);
+    return () => window.removeEventListener(PRIVACY_SUMMARY_REFRESH_EVENT, refresh);
+  }, [load]);
   if (!isPermanent) return null;
   const record = (category: string) => summary?.categories.find((item) => item.category === category);
   const count = (category: string) => {

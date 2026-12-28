@@ -1,5 +1,13 @@
 import { api } from "./api-client";
 
+export const PRIVACY_SUMMARY_REFRESH_EVENT = "profino:privacy-summary-refresh";
+
+export function requestPrivacySummaryRefresh(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(PRIVACY_SUMMARY_REFRESH_EVENT));
+  }
+}
+
 export type PrivacySummary = {
   categories: Array<{
     category: string;
