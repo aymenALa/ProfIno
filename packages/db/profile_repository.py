@@ -153,7 +153,10 @@ class SupabaseProfileRepository:
                 .maybe_single()
                 .execute()
             )
-            return _row_from_response(response) or profile
+            created = _row_from_response(response)
+            if created is None:
+                raise ProfileProviderUnavailable("Profile persistence provider did not return the created profile.")
+            return created
         except ProfileProviderUnavailable:
             raise
         except Exception as exc:

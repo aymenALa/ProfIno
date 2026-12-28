@@ -12,6 +12,7 @@ from packages.domain.profile import (
     InMemoryProfileRepository,
     ProfileAnonymousForbidden,
     ProfileNotFound,
+    ProfileProviderUnavailable,
     ProfileProviderTimeout,
     ProfileRecord,
     ProfileService,
@@ -144,6 +145,42 @@ def test_supabase_repository_uses_caller_token_and_returns_safe_profile() -> Non
     assert changed is not None and changed.display_name == "Updated"
     assert tokens == ["caller-access-token", "caller-access-token"]
     assert "caller-access-token" not in loaded.model_dump_json()
+
+
+def test_supabase_profile_create_rejects_empty_provider_response() -> None:
+    class EmptyCreateQuery:
+        def insert(self, values: dict):
+            return self
+
+        def select(self, columns: str):
+            return self
+
+        def maybe_single(self):
+            return self
+
+        def execute(self):
+            return FakeResponse([])
+
+    class EmptyCreateClient:
+        def table(self, name: str):
+            assert name == "profiles"
+            return EmptyCreateQuery()
+
+    repository = SupabaseProfileRepository(
+        Settings(
+            _env_file=None,
+            environment=Environment.TEST,
+            auth_backend=AuthBackend.SUPABASE,
+            supabase_url="https://example.supabase.co",
+            supabase_publishable_key="publishable-placeholder",
+        ),
+        client_builder=lambda token: EmptyCreateClient(),
+    )
+
+    with pytest.raises(ProfileProviderUnavailable) as error:
+        repository.create(profile(), access_token="caller-access-token")
+    assert "created profile" in str(error.value)
+    assert "caller-access-token" not in str(error.value)
 
 
 def test_supabase_repository_maps_timeout_without_provider_details() -> None:
