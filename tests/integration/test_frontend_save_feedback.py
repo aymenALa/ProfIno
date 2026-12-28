@@ -51,6 +51,7 @@ def test_privacy_refresh_is_client_only_and_does_not_mutate_data() -> None:
 
     assert 'typeof window !== "undefined"' in privacy_client
     assert 'window.dispatchEvent(new Event(PRIVACY_SUMMARY_REFRESH_EVENT))' in privacy_client
+    assert 'apiRequest<PrivacySummary>("/api/v1/privacy/summary", { cache: "no-store" })' in privacy_client
     assert 'getPrivacySummary()' in privacy_controls
     assert 'deleteAllPrivacyData()' in privacy_controls
     assert 'requestPrivacySummaryRefresh' not in privacy_controls

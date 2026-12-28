@@ -1,4 +1,4 @@
-import { api } from "./api-client";
+import { api, apiRequest } from "./api-client";
 
 export const PRIVACY_SUMMARY_REFRESH_EVENT = "profino:privacy-summary-refresh";
 
@@ -25,7 +25,9 @@ export type PrivacySummary = {
   }>;
 };
 export type PrivacyCategoryStatus = { category: string; status: "deleted" | "already_empty" | "failed" | "not_verified"; count?: number | null };
-export function getPrivacySummary(): Promise<PrivacySummary> { return api.get<PrivacySummary>("/api/v1/privacy/summary"); }
+export function getPrivacySummary(): Promise<PrivacySummary> {
+  return apiRequest<PrivacySummary>("/api/v1/privacy/summary", { cache: "no-store" });
+}
 export function exportPrivacyData(): Promise<{ data: Record<string, unknown> }> { return api.get<{ data: Record<string, unknown> }>("/api/v1/privacy/export"); }
 export function deletePrivacyCategory(category: string): Promise<unknown> { return api.delete<unknown>(`/api/v1/privacy/${encodeURIComponent(category)}`, { confirmation: "DELETE" }); }
 export function deleteAllPrivacyData(): Promise<{ status: "deleted" | "partial"; completed_categories: string[]; failed_categories: string[]; not_verified_categories: string[]; category_statuses: PrivacyCategoryStatus[] }> { return api.post<{ status: "deleted" | "partial"; completed_categories: string[]; failed_categories: string[]; not_verified_categories: string[]; category_statuses: PrivacyCategoryStatus[] }>("/api/v1/privacy/delete-all", { confirmation: "DELETE ALL" }); }
