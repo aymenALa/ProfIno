@@ -8,6 +8,8 @@ def test_knowledge_graph_prototype_is_deterministic_accessible_and_safe() -> Non
     graph = (ROOT / "apps" / "web" / "lib" / "knowledge-graph.ts").read_text(encoding="utf-8")
     canvas = (ROOT / "apps" / "web" / "components" / "knowledge-graph-canvas.tsx").read_text(encoding="utf-8")
     page = (ROOT / "apps" / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
+    studio = (ROOT / "apps" / "web" / "components" / "unified-studio.tsx").read_text(encoding="utf-8")
+    shell = page + "\n" + studio
 
     assert "KnowledgeGraphNode" in graph
     assert "KnowledgeGraphEdge" in graph
@@ -29,10 +31,10 @@ def test_knowledge_graph_prototype_is_deterministic_accessible_and_safe() -> Non
     assert 'kind: "document"' in graph
     assert 'kind: "concept"' in graph
     assert 'kind: "topic"' in graph
-    assert "KnowledgeGraphCanvas" in page
-    assert "onGraphFocusChange" in page
-    assert "focusRequest={graphFocusRequest}" in page
-    assert "documents={documents}" in page
+    assert "KnowledgeGraphCanvas" in shell
+    assert "onGraphFocusChange" in shell
+    assert "focusRequest={graphFocusRequest}" in shell
+    assert "documents={documents}" in shell
     assert 'id="knowledge-space"' in canvas
     assert "CameraControls" in canvas
     assert "focusNode" in canvas
@@ -53,7 +55,7 @@ def test_knowledge_graph_prototype_is_deterministic_accessible_and_safe() -> Non
     assert "aria-pressed" in canvas
     assert "<ul" in canvas and "<li" in canvas
     assert "assistant-state-${assistantState}" in canvas
-    assert 'args={["#050a16", 12, 30]}' in canvas
+    assert 'args={["#090612", 12, 30]}' in canvas
     assert "torusGeometry" in canvas
     assert "onPointerOver" in canvas
     assert "text-slate-400" in canvas
@@ -102,6 +104,8 @@ def test_typed_rag_focus_mapping_is_safe_and_resettable() -> None:
 def test_voice_and_speech_lifecycle_states_reach_the_graph_safely() -> None:
     chat = (ROOT / "apps" / "web" / "components" / "chat-workspace.tsx").read_text(encoding="utf-8")
     page = (ROOT / "apps" / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
+    studio = (ROOT / "apps" / "web" / "components" / "unified-studio.tsx").read_text(encoding="utf-8")
+    shell = page + "\n" + studio
     output = (ROOT / "apps" / "web" / "lib" / "voice-output.ts").read_text(encoding="utf-8")
 
     assert "graphStateForVoiceInput" in chat
@@ -109,8 +113,8 @@ def test_voice_and_speech_lifecycle_states_reach_the_graph_safely() -> None:
     assert 'onAssistantStateChange?.("error")' in chat
     assert 'onAssistantStateChange?.("idle")' in chat
     assert 'status === "sending" ? "thinking" : status' in chat
-    assert 'assistantState={assistantGraphState}' in page
-    assert 'onAssistantStateChange={setAssistantGraphState}' in page
+    assert 'assistantState={assistantState}' in studio
+    assert 'onAssistantStateChange={setAssistantState}' in studio
     assert "graphStateForVoiceInput(state)" in chat
     assert "graphStateForVoiceOutput(state)" in chat
     assert "stopVoiceOutput();" in chat

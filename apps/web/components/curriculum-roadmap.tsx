@@ -40,10 +40,10 @@ function ResourceCard({ resource, saved, onSave, onRemove }: { resource: Roadmap
   const embedUrl = safeRoadmapEmbedUrl(resource);
   return <article className="mt-3 rounded-xl border border-white/[0.08] bg-slate-950/35 p-3" aria-label={`Learning resource: ${resource.title}`}>
     <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0"><h4 className="truncate text-sm font-medium text-white">{resource.title}</h4><p className="mt-1 text-xs text-slate-400">{resource.provider ?? resource.source.source_name} Â· {resource.format}</p></div>
+      <div className="min-w-0"><h4 className="truncate text-sm font-medium text-white">{resource.title}</h4><p className="mt-1 text-xs text-slate-400">{resource.provider ?? resource.source.source_name} · {resource.format}</p></div>
       <span className="shrink-0 rounded-full border border-cyan/20 px-2 py-1 text-[10px] text-cyan-100">{verificationLabel(resource)}</span>
     </div>
-    <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-slate-400"><span>{freeAccessLabel(resource)}</span>{resource.subject && <span>Â· {resource.subject}</span>}{resource.level && <span>Â· {resource.level}</span>}{resource.instructor && <span>Â· {resource.instructor}</span>}</div>
+    <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-slate-400"><span>{freeAccessLabel(resource)}</span>{resource.subject && <span>· {resource.subject}</span>}{resource.level && <span>· {resource.level}</span>}{resource.instructor && <span>· {resource.instructor}</span>}</div>
     {resource.short_description && <p className="mt-2 text-xs leading-5 text-slate-400">{resource.short_description}</p>}
     <p className="mt-2 text-[11px] text-slate-500">Source: {resource.source.source_name}</p>
     {embedUrl && <details className="mt-3"><summary className="cursor-pointer text-xs font-medium text-cyan-100">Open official video preview</summary><div className="mt-2 overflow-hidden rounded-lg border border-white/[0.08] bg-black"><iframe className="aspect-video w-full" src={embedUrl} title={`${resource.title} video`} loading="lazy" referrerPolicy="no-referrer" /></div></details>}

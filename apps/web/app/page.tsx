@@ -1,156 +1,352 @@
 "use client";
 
-import { ChatWorkspace } from "../components/chat-workspace";
+import { UnifiedStudio } from "../components/unified-studio";
 import { DocumentWorkspace } from "../components/document-workspace";
 import { LearnerOnboarding } from "../components/learner-onboarding";
 import { CommunicationPreferences } from "../components/communication-preferences";
 import { PrivacyControls } from "../components/privacy-controls";
 import { EmailAuthControls } from "../components/email-auth-controls";
 import { CurriculumRoadmap } from "../components/curriculum-roadmap";
-import dynamic from "next/dynamic";
-import { useCallback, useRef, useState } from "react";
+import { useState } from "react";
 import type { DocumentLibraryItem } from "../lib/document-client";
-import type { AssistantGraphState, GraphFocusRequest, GraphFocusTarget } from "../lib/knowledge-graph";
 
-const KnowledgeGraphCanvas = dynamic(
-  () => import("../components/knowledge-graph-canvas").then((module) => module.KnowledgeGraphCanvas),
-  {
-    ssr: false,
-    loading: () => (
-      <section className="graph-surface mt-5 overflow-hidden p-4 sm:p-6" aria-busy="true" aria-label="Knowledge space loading">
-        <div className="flex min-h-[390px] flex-col items-center justify-center gap-3 rounded-2xl border border-white/[0.08] bg-[#050a16] p-6 text-center" role="status">
-          <span className="status-dot" aria-hidden="true" />
-          <p>Preparing your knowledge space…</p>
-          <p className="text-xs text-slate-400">The research workspace remains ready while the graph loads.</p>
-        </div>
-      </section>
-    ),
-  },
-);
-
-type WorkspaceArea = "research" | "conversations" | "knowledge" | "knowledge-space";
+type WorkspaceArea = "studio" | "library" | "roadmap" | "account" | "settings";
 type SessionIndicator = "loading" | "anonymous" | "authenticated" | "attention";
 
-const navigation = [
-  { id: "research" as const, label: "Research workspace", detail: "Ask and explore", icon: "⌁", target: "research-workspace" },
-  { id: "conversations" as const, label: "Conversations", detail: "History and continuity", icon: "◌", target: "conversation-history" },
-  { id: "knowledge" as const, label: "Knowledge library", detail: "Your private sources", icon: "◇", target: "knowledge-library" },
-  { id: "knowledge-space" as const, label: "Knowledge space", detail: "Graph prototype", icon: "✧", target: "knowledge-space" },
+const primaryNavigation: ReadonlyArray<{
+  id: Exclude<WorkspaceArea, "settings">;
+  label: string;
+  detail: string;
+  icon: string;
+}> = [
+  { id: "studio", label: "Studio", detail: "Graph, chat & voice", icon: "◉" },
+  { id: "library", label: "Library", detail: "Private sources", icon: "◇" },
+  { id: "roadmap", label: "Roadmap", detail: "Path & saved items", icon: "⌁" },
+  { id: "account", label: "Account & Privacy", detail: "Profile, auth & data", icon: "◌" },
 ];
+
+const PLANNED_SETTINGS = [
+  { title: "AI providers", detail: "Provider selection and model routing" },
+  { title: "Integrations", detail: "External research tools and connectors" },
+  { title: "API keys", detail: "Personal scoped API keys (never service-role)" },
+  { title: "Usage and limits", detail: "Token budgets and request quotas" },
+] as const;
 
 export default function HomePage() {
   const [documents, setDocuments] = useState<DocumentLibraryItem[]>([]);
   const [selectedDocumentIds, setSelectedDocumentIds] = useState<string[]>([]);
-  const [activeArea, setActiveArea] = useState<WorkspaceArea>("research");
+  const [activeArea, setActiveArea] = useState<WorkspaceArea>("studio");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sessionIndicator, setSessionIndicator] = useState<SessionIndicator>("loading");
   const [documentLibraryState, setDocumentLibraryState] = useState<"loading" | "ready" | "unavailable">("loading");
-  const [graphFocusRequest, setGraphFocusRequest] = useState<GraphFocusRequest | null>(null);
-  const [graphResetSignal, setGraphResetSignal] = useState(0);
-  const [assistantGraphState, setAssistantGraphState] = useState<AssistantGraphState>("idle");
-  const graphRequestId = useRef(0);
 
-  const moveTo = (area: WorkspaceArea, target: string) => {
+  const selectArea = (area: WorkspaceArea) => {
     setActiveArea(area);
     setMobileNavOpen(false);
-    document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const handleGraphFocusChange = useCallback((target: GraphFocusTarget | null) => {
-    if (!target) {
-      setGraphFocusRequest(null);
-      setGraphResetSignal((signal) => signal + 1);
-      return;
-    }
-    graphRequestId.current += 1;
-    setGraphFocusRequest({ ...target, requestId: graphRequestId.current });
-  }, []);
+  const sessionLabel =
+    sessionIndicator === "authenticated"
+      ? "Permanent session active"
+      : sessionIndicator === "anonymous"
+        ? "Anonymous session active"
+        : sessionIndicator === "loading"
+          ? "Preparing session"
+          : "Session attention";
 
-  const sessionLabel = sessionIndicator === "authenticated"
-    ? "Permanent session active"
-    : sessionIndicator === "anonymous"
-      ? "Anonymous session active"
-      : sessionIndicator === "loading"
-        ? "Preparing session"
-        : "Session needs attention";
+  const activeNav =
+    activeArea === "settings"
+      ? { id: "settings" as const, label: "Settings", detail: "Runtime & workspace configuration", icon: "⚙" }
+      : primaryNavigation.find((item) => item.id === activeArea) ?? primaryNavigation[0];
+
+  const readyCount = documents.filter((doc) => doc.status === "ready").length;
 
   return (
-    <main className="app-shell min-h-screen overflow-x-hidden text-slate-100">
+    <main className="app-shell min-h-screen overflow-x-hidden text-[var(--text-primary)]">
       <div className="ambient ambient-one" aria-hidden="true" />
       <div className="ambient ambient-two" aria-hidden="true" />
-      <div className="mx-auto grid w-full max-w-[1680px] gap-4 px-3 py-3 sm:px-5 lg:grid-cols-[236px_minmax(0,1fr)] lg:gap-6 lg:px-8 lg:py-6">
-        <aside className="command-sidebar hidden rounded-2xl border border-white/[0.1] bg-slate-950/45 p-4 lg:flex lg:flex-col" aria-label="Primary navigation">
-          <div className="flex items-center gap-3 border-b border-white/[0.08] px-2 pb-5">
+      <div className="studio-grain" aria-hidden="true" />
+
+      <div className="mx-auto grid w-full max-w-[1680px] gap-4 px-3 py-3 sm:px-5 lg:grid-cols-[228px_minmax(0,1fr)] lg:gap-5 lg:px-5 lg:py-4">
+        <aside className="command-sidebar hidden p-4 lg:flex lg:flex-col" aria-label="Primary navigation">
+          <div className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-2 pb-4">
             <div className="brand-mark" aria-hidden="true">P</div>
-            <div><p className="text-sm font-semibold tracking-[0.16em] text-white">PROFINO</p><p className="text-[10px] uppercase tracking-[0.16em] text-slate-400">Research OS</p></div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold tracking-[0.14em] text-white">PROFINO</p>
+              <p className="text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]">Research Studio</p>
+            </div>
           </div>
-          <nav className="mt-6 flex-1" aria-label="Workspace navigation">
-            <p className="nav-section-label">Workspace</p>
+
+          <nav className="mt-5 flex-1" aria-label="Workspace navigation">
+            <p className="nav-section-label px-2">Workspace</p>
             <div className="mt-2 space-y-1">
-              {navigation.map((item) => (
-                <button key={item.id} type="button" onClick={() => moveTo(item.id, item.target)} aria-current={activeArea === item.id ? "page" : undefined} className={`nav-item ${activeArea === item.id ? "nav-item-active" : ""}`}>
-                  <span className="nav-icon" aria-hidden="true">{item.icon}</span><span className="min-w-0 text-left"><span className="block truncate text-sm">{item.label}</span><span className="mt-0.5 block truncate text-[11px] text-slate-400">{item.detail}</span></span>
+              {primaryNavigation.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectArea(item.id)}
+                  aria-current={activeArea === item.id ? "page" : undefined}
+                  className={`nav-item ${activeArea === item.id ? "nav-item-active" : ""}`}
+                >
+                  <span className="nav-icon" aria-hidden="true">{item.icon}</span>
+                  <span className="min-w-0 text-left">
+                    <span className="block truncate text-sm font-medium">{item.label}</span>
+                    <span className="mt-0.5 block truncate text-[11px] text-[var(--text-muted)]">{item.detail}</span>
+                  </span>
                 </button>
               ))}
             </div>
-            <p className="nav-section-label mt-7">Coming next</p>
-            <div className="mt-2 space-y-1">
-              <button type="button" disabled aria-disabled="true" className="nav-item nav-item-disabled"><span className="nav-icon" aria-hidden="true">◉</span><span><span className="block text-sm">Voice workspace</span><span className="mt-0.5 block text-[11px] text-slate-400">Planned</span></span></button>
-            </div>
           </nav>
-          <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3 text-xs text-slate-500"><span className="status-dot mr-2 inline-block align-middle" />Private workspace<br /><span className="pl-4 text-[11px] text-slate-400">Your context stays scoped</span></div>
+
+          {/* Secondary Settings entry */}
+          <div className="mt-4 border-t border-[var(--border-hairline)] pt-3">
+            <button
+              type="button"
+              onClick={() => selectArea("settings")}
+              aria-current={activeArea === "settings" ? "page" : undefined}
+              className={`nav-item ${activeArea === "settings" ? "nav-item-active" : ""}`}
+            >
+              <span className="nav-icon" aria-hidden="true">⚙</span>
+              <span className="min-w-0 text-left">
+                <span className="block truncate text-sm font-medium">Settings</span>
+                <span className="mt-0.5 block truncate text-[11px] text-[var(--text-muted)]">Runtime & planned options</span>
+              </span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => selectArea("account")}
+            className="mt-3 rounded-xl border border-[var(--border-hairline)] bg-white/[0.025] p-3 text-left text-xs transition hover:border-[var(--border-strong)]"
+          >
+            <span className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
+              <span
+                className={`status-dot ${
+                  sessionIndicator === "attention"
+                    ? "status-dot-warning"
+                    : sessionIndicator === "anonymous"
+                      ? "status-dot-violet"
+                      : ""
+                }`}
+                aria-hidden="true"
+              />
+              {sessionLabel}
+            </span>
+            <span className="mt-1 block pl-4 text-[11px] text-[var(--text-muted)]">
+              {sessionIndicator === "authenticated"
+                ? "Private data scoped to account"
+                : "Sign in to keep work across visits"}
+            </span>
+          </button>
         </aside>
 
         <div className="min-w-0">
-        <header className="topbar mb-4 flex flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-5 lg:mb-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <button type="button" onClick={() => setMobileNavOpen((open) => !open)} aria-label="Toggle workspace navigation" aria-expanded={mobileNavOpen} className="mobile-nav-toggle rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-lg text-slate-300 hover:border-cyan/40 hover:text-cyan-100 lg:hidden">☰</button>
-            <div className="brand-mark" aria-hidden="true">P</div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="truncate text-sm font-semibold tracking-[0.16em] text-white">PROFINO</span>
-                <span className="hidden rounded-full border border-cyan/20 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.16em] text-cyan-200 sm:inline-flex">Research OS</span>
+          <header className="topbar mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-5">
+            <div className="flex min-w-0 items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen((open) => !open)}
+                aria-label="Toggle workspace navigation"
+                aria-expanded={mobileNavOpen}
+                className="button-ghost min-h-[40px] px-2.5 text-lg lg:hidden"
+              >
+                ☰
+              </button>
+              <div className="brand-mark lg:hidden" aria-hidden="true">P</div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h1 className="truncate text-sm font-semibold tracking-tight text-white sm:text-base">
+                    {activeNav.label}
+                  </h1>
+                  <span className="hidden rounded-full border border-[var(--border-hairline)] bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-[var(--accent-lilac)] sm:inline-flex">
+                    Violet Studio
+                  </span>
+                </div>
+                <p className="truncate text-xs text-[var(--text-muted)]">{activeNav.detail}</p>
               </div>
-              <p className="truncate text-xs text-slate-500">Personal learning intelligence workspace</p>
             </div>
-          </div>
-          <div className="flex items-center gap-3 text-xs text-slate-400">
-            <span className="hidden items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-2 sm:flex" aria-live="polite"><span className={`status-dot ${sessionIndicator === "attention" ? "status-dot-warning" : ""}`} />{sessionLabel}</span>
-            <span className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-slate-500">{navigation.find((item) => item.id === activeArea)?.label ?? "Research workspace"}</span>
-          </div>
-        </header>
 
-        {mobileNavOpen && <div className="mobile-nav-panel mb-4 rounded-2xl border border-white/[0.1] bg-slate-950/95 p-3 shadow-2xl lg:hidden"><nav aria-label="Mobile workspace navigation"><p className="nav-section-label px-2 pb-2">Workspace</p>{navigation.map((item) => <button key={item.id} type="button" onClick={() => moveTo(item.id, item.target)} aria-current={activeArea === item.id ? "page" : undefined} className={`nav-item ${activeArea === item.id ? "nav-item-active" : ""}`}><span className="nav-icon" aria-hidden="true">{item.icon}</span><span className="text-left"><span className="block text-sm">{item.label}</span><span className="mt-0.5 block text-[11px] text-slate-400">{item.detail}</span></span></button>)}<p className="nav-section-label mt-4 px-2 pb-2">Coming next</p><div className="grid gap-1 sm:grid-cols-2"><button type="button" disabled aria-disabled="true" className="nav-item nav-item-disabled"><span className="nav-icon" aria-hidden="true">◉</span><span className="text-sm">Voice workspace <span className="block text-[11px] text-slate-400">Planned</span></span></button></div></nav></div>}
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => selectArea("library")}
+                className="hidden items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white/[0.03] px-3 py-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-white sm:inline-flex"
+              >
+                <span className="font-mono text-[var(--accent-cyan)]">{selectedDocumentIds.length}</span>
+                <span>{selectedDocumentIds.length === 1 ? "source" : "sources"} selected</span>
+                <span className="text-[var(--text-muted)]">· {readyCount} ready</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectArea("account")}
+                className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-white/[0.03] px-3 py-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-white"
+                aria-live="polite"
+              >
+                <span
+                  className={`status-dot ${
+                    sessionIndicator === "attention"
+                      ? "status-dot-warning"
+                      : sessionIndicator === "anonymous"
+                        ? "status-dot-violet"
+                        : ""
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{sessionLabel}</span>
+              </button>
+            </div>
+          </header>
 
-        <section className="mb-6 grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-end">
-          <div className="px-1 sm:px-2">
-            <p className="eyebrow">AI learning command center</p>
-            <h1 className="mt-3 max-w-3xl text-4xl font-semibold tracking-[-0.04em] text-white sm:text-6xl">Turn scattered knowledge into clear next steps.</h1>
-            <p className="mt-4 max-w-2xl text-sm leading-7 text-slate-400 sm:text-base">Ask focused questions, ground answers in your private library, and keep every research thread organized.</p>
-          </div>
-          <div className="surface flex items-center gap-3 p-4 text-sm text-slate-300">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan/20 bg-cyan/10 text-cyan-200">✦</div>
-            <div><p className="font-medium text-white">Your workspace is ready</p><p className="mt-1 text-xs text-slate-500">Private session · scoped retrieval</p></div>
-          </div>
-        </section>
+          {mobileNavOpen && (
+            <div className="mobile-nav-panel mb-4 rounded-2xl border border-[var(--border-strong)] bg-[#0d091c]/95 p-3 shadow-2xl lg:hidden">
+              <nav aria-label="Mobile workspace navigation">
+                <p className="nav-section-label px-2 pb-2">Workspace</p>
+                <div className="grid gap-1 sm:grid-cols-2">
+                  {primaryNavigation.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectArea(item.id)}
+                      aria-current={activeArea === item.id ? "page" : undefined}
+                      className={`nav-item ${activeArea === item.id ? "nav-item-active" : ""}`}
+                    >
+                      <span className="nav-icon" aria-hidden="true">{item.icon}</span>
+                      <span className="text-left">
+                        <span className="block text-sm font-medium">{item.label}</span>
+                        <span className="block text-[11px] text-[var(--text-muted)]">{item.detail}</span>
+                      </span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => selectArea("settings")}
+                    aria-current={activeArea === "settings" ? "page" : undefined}
+                    className={`nav-item ${activeArea === "settings" ? "nav-item-active" : ""}`}
+                  >
+                    <span className="nav-icon" aria-hidden="true">⚙</span>
+                    <span className="text-left">
+                      <span className="block text-sm font-medium">Settings</span>
+                      <span className="block text-[11px] text-[var(--text-muted)]">Runtime & planned options</span>
+                    </span>
+                  </button>
+                </div>
+              </nav>
+            </div>
+          )}
 
-        <LearnerOnboarding />
-        <CommunicationPreferences />
-        <PrivacyControls isPermanent={sessionIndicator === "authenticated"} />
-        <EmailAuthControls />
+          {/* Unified Studio (Graph + Assistant + VoiceOrb) */}
+          <section className={activeArea === "studio" ? "block" : "hidden"} aria-label="ProfIno research workspace">
+            <UnifiedStudio
+              documents={documents}
+              selectedDocumentIds={selectedDocumentIds}
+              onSelectionChange={setSelectedDocumentIds}
+              documentLibraryState={documentLibraryState}
+              onSessionStatusChange={(state) =>
+                setSessionIndicator(
+                  state.status === "active"
+                    ? state.session.is_anonymous === false
+                      ? "authenticated"
+                      : "anonymous"
+                    : state.status === "loading"
+                      ? "loading"
+                      : "attention",
+                )
+              }
+              onOpenLibrary={() => selectArea("library")}
+            />
+          </section>
 
-        <section className="workspace-frame p-3 sm:p-5" aria-label="ProfIno research workspace">
-          <div className="workspace-bar mb-4 flex flex-wrap items-center justify-between gap-3 px-2 sm:px-3">
-            <div className="flex items-center gap-2 text-xs text-slate-500"><span className="h-1.5 w-1.5 rounded-full bg-cyan" />Research workspace <span className="text-slate-700">/</span> Active context</div>
-            <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.14em] text-slate-400"><span>Conversation</span><span className="h-px w-5 bg-slate-700" /><span>Sources</span></div>
-          </div>
-          <ChatWorkspace documents={documents} selectedDocumentIds={selectedDocumentIds} onSelectionChange={setSelectedDocumentIds} onSessionStatusChange={(state) => setSessionIndicator(state.status === "active" ? (state.session.is_anonymous === false ? "authenticated" : "anonymous") : state.status === "loading" ? "loading" : "attention")} onGraphFocusChange={handleGraphFocusChange} onAssistantStateChange={setAssistantGraphState} />
-          <DocumentWorkspace documents={documents} onDocumentsChange={setDocuments} selectedDocumentIds={selectedDocumentIds} onSelectionChange={setSelectedDocumentIds} onLibraryStatusChange={setDocumentLibraryState} />
-          <KnowledgeGraphCanvas documents={documents} documentLibraryState={documentLibraryState} focusRequest={graphFocusRequest} resetSignal={graphResetSignal} assistantState={assistantGraphState} />
-          <CurriculumRoadmap />
-        </section>
+          <section className={activeArea === "library" ? "block" : "hidden"} aria-label="Knowledge library">
+            <div className="workspace-frame p-3 sm:p-5">
+              <DocumentWorkspace
+                documents={documents}
+                onDocumentsChange={setDocuments}
+                selectedDocumentIds={selectedDocumentIds}
+                onSelectionChange={setSelectedDocumentIds}
+                onLibraryStatusChange={setDocumentLibraryState}
+              />
+            </div>
+          </section>
 
-        <footer className="flex flex-wrap items-center justify-between gap-3 px-2 py-5 text-[11px] text-slate-400"><span>ProfIno · Learn with context</span><span>Voice controls are next in the roadmap</span></footer>
+          <section className={activeArea === "roadmap" ? "block" : "hidden"} aria-label="Curriculum roadmap">
+            <div className="workspace-frame p-3 sm:p-5">
+              <CurriculumRoadmap />
+            </div>
+          </section>
+
+          <section className={activeArea === "account" ? "block" : "hidden"} aria-label="Account and privacy">
+            <div className="mx-auto max-w-3xl space-y-5">
+              <EmailAuthControls />
+              <LearnerOnboarding />
+              <CommunicationPreferences />
+              <PrivacyControls isPermanent={sessionIndicator === "authenticated"} />
+              <div className="surface flex flex-wrap items-center justify-between gap-3 p-4">
+                <div>
+                  <p className="text-sm font-medium text-white">Workspace settings</p>
+                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">View read-only runtime status and upcoming provider controls.</p>
+                </div>
+                <button type="button" onClick={() => selectArea("settings")} className="button-secondary">
+                  Open Settings
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {activeArea === "settings" && (
+            <section className="mx-auto max-w-3xl space-y-4" aria-label="Settings">
+              <div className="surface p-5">
+                <p className="eyebrow">Runtime</p>
+                <h2 className="mt-1.5 text-lg font-semibold text-white">Workspace status</h2>
+                <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                  Read-only diagnostics only. Backend credentials and service-role keys are never exposed in the browser.
+                </p>
+                <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-3">
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-void)] p-3">
+                    <dt className="text-[var(--text-muted)]">Session mode</dt>
+                    <dd className="mt-1 font-medium text-white">{sessionLabel}</dd>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-void)] p-3">
+                    <dt className="text-[var(--text-muted)]">Library status</dt>
+                    <dd className="mt-1 font-medium capitalize text-white">{documentLibraryState}</dd>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-void)] p-3">
+                    <dt className="text-[var(--text-muted)]">Ready sources</dt>
+                    <dd className="mt-1 font-mono font-medium text-[var(--accent-cyan)]">{readyCount}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="surface p-5">
+                <p className="eyebrow">Coming next</p>
+                <h2 className="mt-1.5 text-lg font-semibold text-white">Advanced workspace configuration</h2>
+                <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                  These controls stay disabled until ProfIno enables them on the backend.
+                </p>
+                <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                  {PLANNED_SETTINGS.map((item) => (
+                    <div
+                      key={item.title}
+                      aria-disabled="true"
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-void)]/60 p-3.5 opacity-60"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-medium text-[var(--text-primary)]">{item.title}</p>
+                        <span className="rounded-full border border-[var(--border-hairline)] px-2 py-0.5 text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                          Planned
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-[var(--text-muted)]">{item.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+
+          <footer className="flex flex-wrap items-center justify-between gap-3 px-2 py-5 text-[11px] text-[var(--text-muted)]">
+            <span>ProfIno · Violet Research Studio</span>
+            <span>Private session · scoped retrieval</span>
+          </footer>
         </div>
       </div>
     </main>

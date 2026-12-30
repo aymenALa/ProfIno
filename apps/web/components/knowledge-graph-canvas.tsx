@@ -7,14 +7,15 @@ import { buildKnowledgeGraph, graphNodeMatchesSearch, type KnowledgeGraphEdge, t
 
 const CATEGORY_COLORS = {
   source: "#67e8f9",
-  concept: "#a78bfa",
-  topic: "#5eead4",
+  concept: "#c4b5fd",
+  topic: "#a855f7",
 } as const;
 
 type KnowledgeGraphCanvasProps = {
   documents: readonly GraphDocumentRecord[];
   documentLibraryState?: "loading" | "ready" | "unavailable";
   onFocusTarget?: (target: GraphFocusTarget) => void;
+  onAskAboutNode?: (label: string) => void;
   focusRequest?: GraphFocusRequest | null;
   resetSignal?: number;
   assistantState?: AssistantGraphState;
@@ -117,12 +118,12 @@ function GraphNode({ node, active, connected, hovered, hasSelection, showLabel, 
         <Text
           anchorX="center"
           anchorY="bottom"
-          color={active ? "#cffafe" : "#cbd5e1"}
+          color={active ? "#f5f3ff" : "#c4bfd9"}
           depthOffset={-1}
           fontSize={0.12}
           maxWidth={1.8}
           position={[0, 0.3, 0]}
-          outlineColor="#050a16"
+          outlineColor="#090612"
           outlineWidth={0.012}
         >
           {node.label}
@@ -136,7 +137,7 @@ function GraphEdge({ edge, nodes, active }: { edge: KnowledgeGraphEdge; nodes: M
   const source = nodes.get(edge.source);
   const target = nodes.get(edge.target);
   if (!source || !target) return null;
-  return <Line points={[source.position, target.position]} color={active ? "#a5f3fc" : "#334155"} lineWidth={active ? 2.2 : 1} transparent opacity={active ? 0.9 : 0.22} />;
+  return <Line points={[source.position, target.position]} color={active ? "#c4b5fd" : "#2e244d"} lineWidth={active ? 2.2 : 1} transparent opacity={active ? 0.92 : 0.28} />;
 }
 
 function GraphScene({ graph, selectedNode, hoveredId, fitNonce, resetNonce, showLabels, onFocus, onHover }: { graph: Readonly<{ nodes: readonly KnowledgeGraphNode[]; edges: readonly KnowledgeGraphEdge[] }>; selectedNode: KnowledgeGraphNode | null; hoveredId: string | null; fitNonce: number; resetNonce: number; showLabels: boolean; onFocus: (node: KnowledgeGraphNode) => void; onHover: (nodeId: string | null) => void }) {
@@ -164,7 +165,7 @@ class GraphCanvasErrorBoundary extends Component<{ children: ReactNode; fallback
   render() { return this.state.hasError ? this.props.fallback : this.props.children; }
 }
 
-export function KnowledgeGraphCanvas({ documents, documentLibraryState = "ready", onFocusTarget, focusRequest, resetSignal, assistantState: externalAssistantState }: KnowledgeGraphCanvasProps) {
+export function KnowledgeGraphCanvas({ documents, documentLibraryState = "ready", onFocusTarget, onAskAboutNode, focusRequest, resetSignal, assistantState: externalAssistantState }: KnowledgeGraphCanvasProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [graphSearch, setGraphSearch] = useState("");
@@ -275,10 +276,10 @@ export function KnowledgeGraphCanvas({ documents, documentLibraryState = "ready"
   const fallback = <div className="graph-fallback" role="status"><p className="font-medium text-slate-200">Knowledge space needs WebGL</p><p className="mt-1 text-xs text-slate-400">Use the accessible node list below to explore the prototype.</p></div>;
 
   return (
-    <section id="knowledge-space" className="graph-surface mt-5 scroll-mt-6 overflow-hidden p-4 sm:p-6" aria-label="Knowledge space graph prototype">
+    <section id="knowledge-space" className="graph-surface overflow-hidden p-4 sm:p-5" aria-label="Knowledge space graph prototype">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div><p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-cyan-300">Knowledge space · prototype</p><h2 className="mt-1 text-xl font-semibold tracking-tight text-white">See how ideas connect</h2><p className="mt-1 max-w-2xl text-sm text-slate-400">A small interactive graph foundation. It is demo data only and is not connected to your documents yet.</p></div>
-        <div className="flex items-center gap-2"><span className={`assistant-state assistant-state-${assistantState}`} aria-live="polite"><span className="status-dot" />{assistantState}</span><button type="button" onClick={runDemo} className="rounded-lg bg-cyan px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan/80">Run focus demo</button></div>
+        <div><p className="eyebrow">Knowledge space · prototype</p><h2 className="mt-1 text-xl font-semibold tracking-tight text-white">See how ideas connect</h2><p className="mt-1 max-w-2xl text-sm text-[var(--text-secondary)]">A small interactive graph foundation. It is demo data only and is not connected to your documents yet.</p></div>
+        <div className="flex items-center gap-2"><span className={`assistant-state assistant-state-${assistantState}`} aria-live="polite"><span className="status-dot status-dot-violet" />{assistantState}</span><button type="button" onClick={runDemo} className="button-primary">Run focus demo</button></div>
       </div>
       <div className="graph-toolbar mt-4" role="toolbar" aria-label="Knowledge graph controls">
         <button type="button" onClick={fitView} aria-label="Fit visible graph" className="graph-control">Fit view</button>
@@ -293,14 +294,14 @@ export function KnowledgeGraphCanvas({ documents, documentLibraryState = "ready"
         <span className="sr-only" role="status" aria-live="polite">Showing {visibleGraph.nodes.length} nodes and {visibleGraph.edges.length} connections.</span>
       </div>
       <div className="mt-5 grid gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="graph-canvas relative min-h-[390px] overflow-hidden rounded-2xl border border-white/[0.08] bg-[#050a16]" aria-label="Interactive knowledge graph">
+        <div className="graph-canvas relative min-h-[340px] sm:min-h-[390px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[#090612]" aria-label="Interactive knowledge graph">
           {documentLibraryState === "loading" && <p className="absolute left-4 top-4 z-10 text-xs text-cyan-200" role="status">Loading owned documents…</p>}
-          {documentLibraryState === "unavailable" && <p className="absolute left-4 top-4 z-10 text-xs text-orange-200" role="status">Document library unavailable; prototype topics remain visible.</p>}
-          {!canvasReady && <p className="absolute left-4 top-4 z-10 text-xs text-cyan-200" role="status">Preparing knowledge space…</p>}
+          {documentLibraryState === "unavailable" && <p className="absolute left-4 top-4 z-10 text-xs text-amber-200" role="status">Document library unavailable; prototype topics remain visible.</p>}
+          {!canvasReady && <p className="absolute left-4 top-4 z-10 text-xs text-violet-lilac" role="status">Preparing knowledge space…</p>}
           <GraphCanvasErrorBoundary fallback={fallback}>
             <Canvas camera={{ position: [4.5, 3.5, 5.5], fov: 45 }} dpr={[1, 1.5]} frameloop="demand" onCreated={() => setCanvasReady(true)} fallback={fallback}>
-              <color attach="background" args={["#050a16"]} />
-              <fog attach="fog" args={["#050a16", 12, 30]} />
+              <color attach="background" args={["#090612"]} />
+              <fog attach="fog" args={["#090612", 12, 30]} />
               <GraphScene graph={visibleGraph} selectedNode={selectedNode} hoveredId={hoveredId} fitNonce={fitNonce} resetNonce={resetNonce} showLabels={showLabels} onFocus={focusNode} onHover={setHoveredId} />
             </Canvas>
           </GraphCanvasErrorBoundary>
@@ -308,7 +309,7 @@ export function KnowledgeGraphCanvas({ documents, documentLibraryState = "ready"
         </div>
         <aside className="graph-inspector" aria-label="Knowledge graph inspector">
           <div className="flex items-center justify-between"><p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">Inspector</p><button type="button" onClick={resetView} className="rounded-md border border-white/10 px-2 py-1 text-xs text-slate-300 hover:border-cyan/40 hover:text-cyan-100">Reset view</button></div>
-          <div className="mt-4 rounded-xl border border-white/[0.07] bg-white/[0.025] p-4" aria-live="polite">{selectedNode ? <><div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CATEGORY_COLORS[selectedNode.category] }} /><p className="font-medium text-white">{selectedNode.label}</p></div><p className="mt-2 text-xs leading-5 text-slate-400">{selectedNode.summary}</p><p className="mt-3 text-[11px] uppercase tracking-[0.14em] text-slate-400">{selectedNode.kind} · prototype source</p>{answer && <p className="mt-4 border-t border-white/[0.07] pt-3 text-xs leading-5 text-cyan-100">{answer}</p>}</> : <p className="text-sm leading-6 text-slate-400">Select a node to focus the camera and inspect its relationship path.</p>}</div>
+          <div className="mt-4 rounded-xl border border-white/[0.07] bg-white/[0.025] p-4" aria-live="polite">{selectedNode ? <><div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CATEGORY_COLORS[selectedNode.category] }} /><p className="font-medium text-white">{selectedNode.label}</p></div><p className="mt-2 text-xs leading-5 text-slate-400">{selectedNode.summary}</p><p className="mt-3 text-[11px] uppercase tracking-[0.14em] text-slate-400">{selectedNode.kind} · prototype source</p>{onAskAboutNode && <button type="button" onClick={() => onAskAboutNode(selectedNode.label)} className="button-secondary mt-3 w-full">Ask about this node</button>}{answer && <p className="mt-4 border-t border-white/[0.07] pt-3 text-xs leading-5 text-cyan-100">{answer}</p>}</> : <p className="text-sm leading-6 text-slate-400">Select a node to focus the camera and inspect its relationship path.</p>}</div>
           <div className="mt-5"><p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">Explore nodes</p>{documentLibraryState === "ready" && !documents.some((document) => document.status === "ready") && <p className="mt-2 text-xs leading-5 text-slate-400">No ready documents yet. Your topic map remains available while the library is empty.</p>}{visibleGraph.nodes.length === 0 && <p className="mt-2 text-xs leading-5 text-slate-400">No nodes match the current search and filters.</p>}<ul className="mt-2 grid gap-1.5" aria-label="Knowledge graph nodes">{visibleGraph.nodes.map((node) => <li key={node.id}><button type="button" onClick={() => focusNode(node)} onMouseEnter={() => setHoveredId(node.id)} onMouseLeave={() => setHoveredId(null)} aria-label={`Focus ${node.label}`} aria-pressed={selectedId === node.id} className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs text-slate-300 hover:border-white/10 hover:bg-white/[0.04] focus-visible:border-cyan/50 ${selectedId === node.id ? "border-cyan/40 bg-cyan/10 text-cyan-100" : "border-transparent"}`}><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CATEGORY_COLORS[node.category] }} />{node.label}</button></li>)}</ul></div>
         </aside>
       </div>

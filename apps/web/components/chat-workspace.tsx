@@ -183,6 +183,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   const [runtimeCapabilitiesError, setRuntimeCapabilitiesError] = useState<string | null>(null);
   const [assistantStatus, setAssistantStatus] = useState<AssistantStatus>("idle");
   const [voiceOutputState, setVoiceOutputState] = useState<VoiceOutputState>("unavailable");
+  const [activeDrawer, setActiveDrawer] = useState<"none" | "history" | "sources">("none");
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [voicePreferences, setVoicePreferences] = useState<VoicePreferences>(DEFAULT_VOICE_PREFERENCES);
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -635,25 +636,187 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
   };
 
   return (
-    <section id="research-workspace" className="mt-0 min-w-0 scroll-mt-6 grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]" aria-label="ProfIno chat workspace">
-      <div className="overflow-hidden rounded-2xl border border-white/[0.1] bg-slate-950/55 shadow-2xl shadow-black/20">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-white/[0.02] px-5 py-4 sm:px-6">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-cyan-300">Conversation</p>
-            <h2 className="mt-1 text-xl font-semibold tracking-tight text-white">Ask ProfIno</h2>
-            <p className="mt-1 text-xs text-slate-500">A focused space for grounded thinking</p>
+    <section id="research-workspace" className="mt-0 flex h-full min-h-0 min-w-0 flex-col scroll-mt-6" aria-label="ProfIno chat workspace">
+      <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-void)]/55">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-white/[0.02] px-3.5 py-2.5 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="truncate text-sm font-semibold tracking-tight text-white">Ask ProfIno</h2>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white/[0.03] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]`}
+              title={sessionLabel}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${session.status === "active" ? "bg-emerald-300" : "bg-amber-300"}`} aria-hidden="true" />
+              <span className="sr-only">{sessionLabel}</span>
+              <span aria-hidden="true">{session.status === "active" ? "Ready" : session.status === "loading" ? "Loading" : "Retry"}</span>
+            </span>
+            {session.status !== "active" && session.status !== "loading" && (
+              <button type="button" onClick={() => loadSession(true)} className="rounded-md border border-cyan/30 px-2 py-0.5 text-[10px] text-cyan-100 hover:bg-cyan/10">
+                Retry
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={startNewConversation}
-            disabled={sending || restoringConversation}
-            className="rounded-lg border border-cyan/25 bg-cyan/[0.04] px-3 py-2 text-sm text-cyan-100 transition hover:border-cyan/60 hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            New conversation
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveDrawer((current) => (current === "history" ? "none" : "history"))}
+              aria-expanded={activeDrawer === "history"}
+              aria-controls="conversation-history"
+              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${activeDrawer === "history" ? "border-[var(--border-strong)] bg-[rgba(139,92,246,0.2)] text-white" : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-white"}`}
+            >
+              History{conversationList.length > 0 ? ` (${conversationList.length})` : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveDrawer((current) => (current === "sources" ? "none" : "sources"))}
+              aria-expanded={activeDrawer === "sources"}
+              aria-controls="assistant-sources-drawer"
+              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${activeDrawer === "sources" ? "border-[var(--border-strong)] bg-[rgba(139,92,246,0.2)] text-white" : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-white"}`}
+            >
+              Sources{selectedDocumentIds.length > 0 ? ` (${selectedDocumentIds.length})` : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveDrawer("none");
+                startNewConversation();
+              }}
+              disabled={sending || restoringConversation}
+              className="rounded-lg border border-cyan/25 bg-cyan/[0.04] px-2.5 py-1.5 text-[11px] font-medium text-cyan-100 transition hover:border-cyan/60 hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              New
+            </button>
+          </div>
         </header>
 
-        <div className="min-h-[390px] space-y-4 px-4 py-5 sm:px-6" aria-live="polite">
+        {/* Collapsible Conversation History Drawer */}
+        {activeDrawer === "history" && (
+          <div id="conversation-history" className="max-h-[42%] shrink-0 overflow-y-auto border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 p-3" aria-label="Conversation history">
+            <div className="flex items-center gap-2">
+              <label htmlFor="conversation-history-search" className="sr-only">Search conversation history</label>
+              <input
+                id="conversation-history-search"
+                type="search"
+                value={conversationSearch}
+                onChange={(event) => setConversationSearch(event.target.value)}
+                placeholder="Search conversations"
+                maxLength={120}
+                className="min-w-0 flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-void)] px-2.5 py-1.5 text-xs text-white outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent-lilac)]"
+              />
+              {conversationSearch && (
+                <button type="button" onClick={() => setConversationSearch("")} className="rounded px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-white/10" aria-label="Clear conversation search">
+                  Clear
+                </button>
+              )}
+              <button type="button" onClick={() => setActiveDrawer("none")} className="rounded px-2 py-1 text-xs text-[var(--text-muted)] hover:bg-white/10" aria-label="Close conversation history">
+                Close
+              </button>
+            </div>
+            {loadingConversationList && <p className="mt-2.5 text-xs text-cyan-200" role="status">Loading conversations…</p>}
+            {conversationListError && <p className="mt-2.5 text-xs text-rose-200" role="alert">{conversationListError}</p>}
+            {!loadingConversationList && !conversationListError && conversationList.length === 0 && (
+              <p className="mt-2.5 text-xs text-[var(--text-muted)]">No previous conversations yet.</p>
+            )}
+            {!loadingConversationList && !conversationListError && conversationList.length > 0 && filteredConversationList.length === 0 && (
+              <p className="mt-2.5 text-xs text-[var(--text-muted)]" role="status">No conversations match your search.</p>
+            )}
+            <div className="mt-2.5 space-y-1.5">
+              {filteredConversationList.map((conversation) => (
+                <div key={conversation.id} className={`rounded-lg border p-2 ${conversation.id === conversationId ? "border-cyan/50 bg-cyan/10" : "border-[var(--border-hairline)]"}`}>
+                  <div className="flex items-start gap-2">
+                    {editingConversationId === conversation.id ? (
+                      <form className="flex min-w-0 flex-1 items-center gap-1.5" onSubmit={(event) => { event.preventDefault(); void saveConversationTitle(conversation.id); }}>
+                        <label htmlFor={`conversation-title-${conversation.id}`} className="sr-only">Conversation title</label>
+                        <input
+                          id={`conversation-title-${conversation.id}`}
+                          value={editingTitle}
+                          onChange={(event) => setEditingTitle(event.target.value)}
+                          maxLength={80}
+                          autoFocus
+                          disabled={renamingConversationId === conversation.id}
+                          className="min-w-0 flex-1 rounded border border-cyan/40 bg-[var(--bg-void)] px-2 py-1 text-xs text-white outline-none"
+                        />
+                        <button type="submit" disabled={renamingConversationId === conversation.id} className="rounded px-2 py-1 text-xs text-cyan-100 hover:bg-cyan/10 disabled:opacity-50">{renamingConversationId === conversation.id ? "Saving…" : "Save"}</button>
+                        <button type="button" onClick={() => { setEditingConversationId(null); setEditingTitle(""); }} disabled={renamingConversationId === conversation.id} className="rounded px-2 py-1 text-xs text-slate-300 hover:bg-white/10 disabled:opacity-50">Cancel</button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void openConversation(conversation.id);
+                          setActiveDrawer("none");
+                        }}
+                        disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
+                        aria-current={conversation.id === conversationId ? "true" : undefined}
+                        className="min-w-0 flex-1 rounded px-1 py-0.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-white/5 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <span className="block truncate font-medium">{conversation.title}</span>
+                        <span className="mt-0.5 block text-[10px] text-[var(--text-muted)]">{conversation.status} · {new Date(conversation.updated_at).toLocaleString()}</span>
+                      </button>
+                    )}
+                    {editingConversationId !== conversation.id && (
+                      <button
+                        type="button"
+                        onClick={() => { setEditingConversationId(conversation.id); setEditingTitle(conversation.title); setConversationListError(null); }}
+                        disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
+                        aria-label={`Rename ${conversation.title}`}
+                        className="rounded px-1.5 py-1 text-[11px] text-cyan-200 transition hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Rename
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void removeConversation(conversation.id)}
+                      disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
+                      aria-label={confirmDeleteId === conversation.id ? `Confirm deletion of ${conversation.title}` : `Delete ${conversation.title}`}
+                      className="rounded px-1.5 py-1 text-[11px] text-rose-200 transition hover:bg-rose-400/10 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {deletingConversationId === conversation.id ? "Deleting…" : confirmDeleteId === conversation.id ? "Confirm" : "Delete"}
+                    </button>
+                  </div>
+                  {confirmDeleteId === conversation.id && deletingConversationId !== conversation.id && (
+                    <div className="mt-2 rounded border border-rose-300/20 bg-rose-400/10 px-2 py-2 text-xs text-rose-100" role="alertdialog" aria-label={`Confirm deletion of ${conversation.title}`}>
+                      <p>Delete this conversation and its messages?</p>
+                      <button type="button" onClick={() => setConfirmDeleteId(null)} className="mt-1.5 rounded border border-white/20 px-2 py-1 text-slate-200 hover:bg-white/10">Cancel</button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible Sources Drawer */}
+        {activeDrawer === "sources" && (
+          <div id="assistant-sources-drawer" className="max-h-[38%] shrink-0 overflow-y-auto border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 p-3 text-xs text-[var(--text-secondary)]" aria-label="Ready documents for retrieval">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-medium text-white">Scoped sources ({selectedDocumentIds.length})</p>
+              <button type="button" onClick={() => setActiveDrawer("none")} className="rounded px-2 py-1 text-xs text-[var(--text-muted)] hover:bg-white/10" aria-label="Close sources drawer">
+                Close
+              </button>
+            </div>
+            <div className="mt-2 space-y-1.5">
+              {documents.filter((document) => document.status === "ready").length === 0 ? (
+                <p className="text-[var(--text-muted)]">No ready sources available yet. Upload and index documents in Library.</p>
+              ) : (
+                documents.filter((document) => document.status === "ready").map((document) => (
+                  <button
+                    key={document.id}
+                    type="button"
+                    aria-pressed={selectedDocumentIds.includes(document.id)}
+                    onClick={() => onSelectionChange(selectedDocumentIds.includes(document.id) ? selectedDocumentIds.filter((id) => id !== document.id) : [...selectedDocumentIds, document.id])}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition ${selectedDocumentIds.includes(document.id) ? "border-cyan/45 bg-cyan/10 text-white" : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"}`}
+                  >
+                    <span className="truncate">{document.original_filename}</span>
+                    <span className="shrink-0 text-[11px] text-cyan-200">{selectedDocumentIds.includes(document.id) ? "Selected" : "Select"}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="min-h-[240px] flex-1 space-y-3 overflow-y-auto px-3.5 py-4 sm:px-4" aria-live="polite">
           {messages.length === 0 ? (
             <div className="flex min-h-[300px] items-center justify-center text-center">
               <div className="max-w-sm rounded-2xl border border-white/[0.06] bg-white/[0.02] px-6 py-8">
@@ -711,7 +874,7 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           </div>
         )}
 
-        <form onSubmit={submit} className="border-t border-white/[0.08] bg-white/[0.015] p-4 sm:p-5">
+        <form onSubmit={submit} className="shrink-0 border-t border-[var(--border-hairline)] bg-white/[0.015] p-3 sm:p-4">
           <details className="mb-3 rounded-lg border border-white/10 bg-slate-950/40 px-3 py-2">
             <summary className="cursor-pointer text-xs font-medium text-slate-300 outline-none focus-visible:text-cyan-100">Voice playback settings</summary>
             <div className="mt-3 grid gap-3 text-xs text-slate-400 sm:grid-cols-2" aria-label="Voice playback settings">
@@ -807,132 +970,6 @@ export function ChatWorkspace({ documents, selectedDocumentIds, onSelectionChang
           </div>
         </form>
       </div>
-
-      <aside className="space-y-4">
-        <div className="surface p-5">
-          <p className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">Session</p>
-          <div className="mt-3 flex items-center gap-2 text-sm text-slate-200">
-            <span className={`h-2 w-2 rounded-full ${session.status === "active" ? "bg-emerald-300" : "bg-amber-300"}`} />
-            {sessionLabel}
-          </div>
-          {session.status === "active" && <p className="mt-2 text-xs text-slate-500">Credentials remain in HttpOnly browser cookies managed by the API.</p>}
-          {session.status !== "active" && session.status !== "loading" && (
-            <button type="button" onClick={() => loadSession(true)} className="mt-4 rounded-md border border-cyan/30 px-3 py-2 text-sm text-cyan-100 hover:bg-cyan/10">Retry session</button>
-          )}
-        </div>
-        <div id="conversation-history" className="surface scroll-mt-6 p-5" aria-label="Conversation history">
-          <p className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">Conversation history</p>
-          <div className="mt-3 flex items-center gap-2">
-            <label htmlFor="conversation-history-search" className="sr-only">Search conversation history</label>
-            <input
-              id="conversation-history-search"
-              type="search"
-              value={conversationSearch}
-              onChange={(event) => setConversationSearch(event.target.value)}
-              placeholder="Search conversations"
-              maxLength={120}
-              className="min-w-0 flex-1 rounded-md border border-white/10 bg-slate-950/60 px-3 py-2 text-xs text-white outline-none transition placeholder:text-slate-600 focus:border-cyan/60 focus:ring-2 focus:ring-cyan/20"
-            />
-            {conversationSearch && (
-              <button
-                type="button"
-                onClick={() => setConversationSearch("")}
-                className="rounded px-2 py-2 text-xs text-slate-300 hover:bg-white/10"
-                aria-label="Clear conversation search"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-          {loadingConversationList && <p className="mt-3 text-xs text-cyan-200" role="status">Loading conversations…</p>}
-          {conversationListError && <p className="mt-3 text-xs text-rose-200" role="alert">{conversationListError}</p>}
-          {!loadingConversationList && !conversationListError && conversationList.length === 0 && (
-            <p className="mt-3 text-xs text-slate-500">No previous conversations yet.</p>
-          )}
-          {!loadingConversationList && !conversationListError && conversationList.length > 0 && filteredConversationList.length === 0 && (
-            <p className="mt-3 text-xs text-slate-500" role="status">No conversations match your search.</p>
-          )}
-          <div className="mt-3 space-y-2">
-            {filteredConversationList.map((conversation) => (
-              <div key={conversation.id} className={`rounded-md border p-2 ${conversation.id === conversationId ? "border-cyan/60 bg-cyan/10" : "border-white/10"}`}>
-                <div className="flex items-start gap-2">
-                  {editingConversationId === conversation.id ? (
-                    <form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={(event) => { event.preventDefault(); void saveConversationTitle(conversation.id); }}>
-                      <label htmlFor={`conversation-title-${conversation.id}`} className="sr-only">Conversation title</label>
-                      <input
-                        id={`conversation-title-${conversation.id}`}
-                        value={editingTitle}
-                        onChange={(event) => setEditingTitle(event.target.value)}
-                        maxLength={80}
-                        autoFocus
-                        disabled={renamingConversationId === conversation.id}
-                        className="min-w-0 flex-1 rounded border border-cyan/40 bg-slate-950 px-2 py-1 text-xs text-white outline-none"
-                      />
-                      <button type="submit" disabled={renamingConversationId === conversation.id} className="rounded px-2 py-1 text-xs text-cyan-100 hover:bg-cyan/10 disabled:opacity-50">{renamingConversationId === conversation.id ? "Saving…" : "Save"}</button>
-                      <button type="button" onClick={() => { setEditingConversationId(null); setEditingTitle(""); }} disabled={renamingConversationId === conversation.id} className="rounded px-2 py-1 text-xs text-slate-300 hover:bg-white/10 disabled:opacity-50">Cancel</button>
-                    </form>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void openConversation(conversation.id)}
-                      disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
-                      aria-current={conversation.id === conversationId ? "true" : undefined}
-                      className="min-w-0 flex-1 rounded px-1 py-1 text-left text-xs text-slate-300 transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <span className="block truncate">{conversation.title}</span>
-                      <span className="mt-1 block text-slate-500">{conversation.status} · {new Date(conversation.updated_at).toLocaleString()}</span>
-                    </button>
-                  )}
-                  {editingConversationId !== conversation.id && (
-                    <button
-                      type="button"
-                      onClick={() => { setEditingConversationId(conversation.id); setEditingTitle(conversation.title); setConversationListError(null); }}
-                      disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
-                      aria-label={`Rename ${conversation.title}`}
-                      className="rounded px-2 py-1 text-xs text-cyan-200 transition hover:bg-cyan/10 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      Rename
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void removeConversation(conversation.id)}
-                    disabled={sending || restoringConversation || deletingConversationId !== null || renamingConversationId !== null}
-                    aria-label={confirmDeleteId === conversation.id ? `Confirm deletion of ${conversation.title}` : `Delete ${conversation.title}`}
-                    className="rounded px-2 py-1 text-xs text-rose-200 transition hover:bg-rose-400/10 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {deletingConversationId === conversation.id ? "Deleting…" : confirmDeleteId === conversation.id ? "Confirm" : "Delete"}
-                  </button>
-                </div>
-                {confirmDeleteId === conversation.id && deletingConversationId !== conversation.id && (
-                  <div className="mt-2 rounded border border-rose-300/20 bg-rose-400/10 px-2 py-2 text-xs text-rose-100" role="alertdialog" aria-label={`Confirm deletion of ${conversation.title}`}>
-                    <p>Delete this conversation and its messages?</p>
-                    <button type="button" onClick={() => setConfirmDeleteId(null)} className="mt-2 rounded border border-white/20 px-2 py-1 text-slate-200 hover:bg-white/10">Cancel</button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-        <div className="rounded-2xl border border-white/10 bg-panel/80 p-5 text-sm text-slate-400">
-          <p className="font-medium text-slate-200">Sources</p>
-          <p className="mt-2 leading-6">Citations appear beneath responses when indexed documents contribute context.</p>
-          <div className="mt-4 space-y-2" aria-label="Ready documents for retrieval">
-            {documents.filter((document) => document.status === "ready").map((document) => (
-              <button
-                key={document.id}
-                type="button"
-                aria-pressed={selectedDocumentIds.includes(document.id)}
-                onClick={() => onSelectionChange(selectedDocumentIds.includes(document.id) ? selectedDocumentIds.filter((id) => id !== document.id) : [...selectedDocumentIds, document.id])}
-                className="flex w-full items-center justify-between gap-2 rounded-md border border-white/10 px-3 py-2 text-left text-xs text-slate-300 hover:border-cyan/40"
-              >
-                <span className="truncate">{document.original_filename}</span><span className="text-cyan-200">{selectedDocumentIds.includes(document.id) ? "Selected" : "Select"}</span>
-              </button>
-            ))}
-            <p className="text-xs text-slate-500">{selectedDocumentIds.length} document{selectedDocumentIds.length === 1 ? "" : "s"} scoped</p>
-          </div>
-        </div>
-      </aside>
     </section>
   );
 }
@@ -957,7 +994,7 @@ function MessageCard({
   onStop?: () => void;
 }) {
   return (
-    <article className={`rounded-xl border px-4 py-3 ${message.role === "user" ? "ml-8 border-violet-300/20 bg-violet-400/10" : "mr-8 border-cyan/15 bg-cyan/5"}`}>
+    <article className={`rounded-xl border px-3.5 py-3 ${message.role === "user" ? "ml-4 border-violet-300/20 bg-violet-400/10" : "mr-2 border-cyan/15 bg-cyan/5"}`}>
       <p className="mb-1 text-xs font-medium uppercase tracking-[0.16em] text-slate-500">{message.role === "user" ? "You" : "ProfIno"}</p>
       <p className="whitespace-pre-wrap text-sm leading-7 text-slate-200">{message.content}</p>
       {message.role === "assistant" && (
